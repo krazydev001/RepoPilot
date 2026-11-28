@@ -26,6 +26,7 @@ from ..config import (
     valid_mcp_port,
 )
 from .connections import ConnectorConfig, MCPConnectionManager
+from .launch import server_command
 from .logging_utils import log_event
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -316,17 +317,7 @@ class MCPServerLifecycle:
         environment["REPOPILOT_DATA_DIR"] = str(self.data_dir)
         environment["PYTHONUTF8"] = "1"
         environment["PYTHONUNBUFFERED"] = "1"
-        command = [
-            sys.executable,
-            "-m",
-            "repopilot.mcp.server",
-            "--transport",
-            "streamable-http",
-            "--host",
-            MCP_HOST,
-            "--port",
-            str(port),
-        ]
+        command = server_command("streamable-http", MCP_HOST, port)
         kwargs: dict[str, Any] = {
             "cwd": str(ROOT),
             "env": environment,

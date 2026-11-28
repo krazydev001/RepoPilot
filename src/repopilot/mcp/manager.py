@@ -29,6 +29,7 @@ from .connections import (
     MCPConnectionManager,
     _extract_result,
 )
+from .launch import server_command, stdio_command
 from .lifecycle import MCPServerLifecycle, endpoint_url
 from .local_apps import LocalAppStore
 from .logging_utils import log_event
@@ -107,10 +108,11 @@ def _endpoint(port: int) -> str:
 
 
 def _stdio_config() -> dict[str, Any]:
+    command = stdio_command()
     return {
         "type": "stdio",
-        "command": sys.executable,
-        "args": ["-m", "repopilot.mcp.server", "--transport", "stdio"],
+        "command": command[0],
+        "args": command[1:],
         "env": _environment(),
     }
 
@@ -138,10 +140,11 @@ def client_config(client: str, transport: str, port: int) -> str:
             env = ", ".join(
                 f"{key} = {_toml_string(value)}" for key, value in _environment().items()
             )
+            command = stdio_command()
             return (
                 "[mcp_servers.repopilot]\n"
-                f"command = {_toml_string(sys.executable)}\n"
-                'args = ["-m", "repopilot.mcp.server", "--transport", "stdio"]\n'
+                f"command = {_toml_string(command[0])}\n"
+                f"args = {json.dumps(command[1:])}\n"
                 f"env = {{ {env} }}\n"
             )
         return (
@@ -153,13 +156,7 @@ def client_config(client: str, transport: str, port: int) -> str:
         if mode == "stdio":
             server = {
                 "type": "local",
-                "command": [
-                    sys.executable,
-                    "-m",
-                    "repopilot.mcp.server",
-                    "--transport",
-                    "stdio",
-                ],
+                "command": stdio_command(),
                 "environment": _environment(),
             }
         else:
@@ -305,12 +302,13 @@ class MCPManager:
                     retries=1,
                 )
             else:
+                command = stdio_command()
                 config = ConnectorConfig(
                     key=client["key"],
                     name=client["name"],
                     transport="stdio",
-                    command=sys.executable,
-                    args=["-m", "repopilot.mcp.server", "--transport", "stdio"],
+                    command=command[0],
+                    args=command[1:],
                     cwd=str(ROOT),
                     env=_environment(self.db.path.parent),
                     timeout_seconds=15,
@@ -399,19 +397,7 @@ class MCPManager:
     def configuration_preview(self) -> str:
         if self.transport() == "http":
             port = self.port()
-            command = " ".join(
-                [
-                    sys.executable,
-                    "-m",
-                    "repopilot.mcp.server",
-                    "--transport",
-                    "streamable-http",
-                    "--host",
-                    MCP_HOST,
-                    "--port",
-                    str(port),
-                ]
-            )
+            command = " ".join(server_command("streamable-http", MCP_HOST, port))
             return (
                 "Transport: Streamable HTTP\n"
                 f"Endpoint: {endpoint_url(port)}\n"
@@ -421,7 +407,7 @@ class MCPManager:
             )
         return (
             "Transport: STDIO (client-managed)\n"
-            f"Launch: {sys.executable} -m repopilot.mcp.server --transport stdio\n"
+            f"Launch: {' '.join(stdio_command())}\n"
             "Working directory: any; PYTHONPATH below points at the RepoPilot source.\n\n"
             f"{client_config('claude', 'stdio', self.port())}"
         )
@@ -450,12 +436,13 @@ class MCPManager:
                     retries=0,
                 )
             else:
+                command = stdio_command()
                 config = ConnectorConfig(
                     key="connection-test-stdio",
                     name="Connection test",
                     transport="stdio",
-                    command=sys.executable,
-                    args=["-m", "repopilot.mcp.server", "--transport", "stdio"],
+                    command=command[0],
+                    args=command[1:],
                     cwd=str(ROOT),
                     env=_environment(self.db.path.parent),
                     timeout_seconds=15,

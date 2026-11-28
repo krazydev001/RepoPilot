@@ -63,11 +63,11 @@ def _code_block_html(code: str, language: str, index: int) -> str:
         f'style="margin:14px 0; background-color:{theme.CODE};">'
         f'<tr><td style="padding:9px 14px 3px 14px; color:{theme.FAINT}; '
         f'font-family:Consolas; font-size:8pt;">{label}'
-        f'<span style="color:#3A3A3A;"> &nbsp;·&nbsp; </span>'
+        f'<span style="color:{theme.BORDER};"> &nbsp;·&nbsp; </span>'
         f'<a href="rp-copy:{index}" style="color:{accent}; text-decoration:none;">Copy</a>'
         "</td></tr>"
         f'<tr><td style="padding:0 14px 13px 14px;">'
-        f'<span style="font-family:Consolas,monospace; font-size:9pt; color:#E6E6E9;">{body}</span>'
+        f'<span style="font-family:Consolas,monospace; font-size:9pt; color:{theme.TEXT};">{body}</span>'
         "</td></tr></table>"
     )
 
@@ -79,8 +79,9 @@ def _inline(text: str) -> str:
     def stash_code(match: re.Match[str]) -> str:
         value = _escape(match.group(1))
         stashed.append(
-            f'<span style="font-family:Consolas,monospace; background-color:#1C1C1C; '
-            f'color:#E6E6E9;">&nbsp;{value}&nbsp;</span>'
+            f'<span style="font-family:Consolas,monospace; '
+            f'background-color:{theme.SURFACE_RAISED}; '
+            f'color:{theme.TEXT};">&nbsp;{value}&nbsp;</span>'
         )
         return f"\x00C{len(stashed) - 1}\x00"
 
@@ -112,7 +113,7 @@ def _table_html(rows: list[list[str]]) -> str:
     body = ""
     for row in body_rows:
         body += "<tr>" + "".join(
-            f'<td style="padding:6px 10px 6px 0; border-bottom:1px solid #1C1C1C;">{_inline(cell)}</td>'
+            f'<td style="padding:6px 10px 6px 0; border-bottom:1px solid {theme.BORDER};">{_inline(cell)}</td>'
             for cell in row
         ) + "</tr>"
     head = f"<tr>{cells}</tr>"

@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ..config import APP_NAME, MCP_DEFAULT_PORT, MCP_ENDPOINT, MCP_HOST, valid_mcp_port
+from .launch import stdio_command
 from ..db import Database
 
 SCHEMA = """
@@ -226,12 +227,11 @@ class LocalAppStore:
 
         server: dict[str, Any]
         if app.get("transport") == "stdio":
-            import sys
-
+            command = stdio_command()
             server = {
                 "type": "stdio",
-                "command": sys.executable,
-                "args": ["-m", "repopilot.mcp.server", "--transport", "stdio"],
+                "command": command[0],
+                "args": command[1:],
                 "env": {"REPOPILOT_DATA_DIR": str(self.db.path.parent)},
             }
         else:
@@ -248,11 +248,12 @@ class LocalAppStore:
 
         credential = token or "<TOKEN>"
         if app.get("transport") == "stdio":
+            command = stdio_command()
             python = (
                 "from mcp import Client, StdioServerParameters\n\n"
                 "params = StdioServerParameters(\n"
-                f"    command={__import__('sys').executable!r},\n"
-                "    args=['-m', 'repopilot.mcp.server', '--transport', 'stdio'],\n"
+                f"    command={command[0]!r},\n"
+                f"    args={command[1:]!r},\n"
                 f"    env={{'REPOPILOT_DATA_DIR': {str(self.db.path.parent)!r}}},\n"
                 ")\n\n"
                 "async with Client(params) as client:\n"
@@ -262,8 +263,8 @@ class LocalAppStore:
                 "// NuGet: ModelContextProtocol\n"
                 "var transport = new StdioClientTransport(new StdioClientTransportOptions\n"
                 "{\n"
-                f"    Command = @\"{__import__('sys').executable}\",\n"
-                "    Arguments = new[] { \"-m\", \"repopilot.mcp.server\", \"--transport\", \"stdio\" },\n"
+                f"    Command = @\"{command[0]}\",\n"
+                f"    Arguments = new[] {json.dumps(command[1:])},\n"
                 "});\n"
                 "await using var client = await McpClientFactory.CreateAsync(transport);\n"
             )

@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from repopilot.providers.registry import get_adapter, key_is_optional
 from repopilot.secrets_store import SecretStoreError
 
+from . import theme
 from .context import AppContext
 from .models import cached_models, discover_models
 from .widgets import (
@@ -240,7 +241,9 @@ class ProviderSettingsPage(QWidget):
         enabled = bool(provider.get("enabled"))
         self.enabled_check.setChecked(enabled)
         self.status_label.setText("Connected" if enabled else "Disconnected")
-        self.status_label.setStyleSheet(f"color: {'#5BD6A2' if enabled else '#F0C36B'};")
+        self.status_label.setStyleSheet(
+            f"color: {theme.SUCCESS if enabled else theme.WARNING};"
+        )
 
         self.key_edit.clear()
         try:
@@ -426,12 +429,12 @@ class ProviderSettingsPage(QWidget):
         message = str(result.get("message") or "Connected.")
         suffix = f" ({latency} ms)" if latency is not None else ""
         self.test_result.setText(message + suffix)
-        self.test_result.setStyleSheet("color: #5BD6A2;")
+        self.test_result.setStyleSheet(f"color: {theme.SUCCESS};")
         self.reload(provider_id)
 
     def _test_failed(self, message: str) -> None:
         self.test_result.setText(f"Failed: {message}")
-        self.test_result.setStyleSheet("color: #FF8A93;")
+        self.test_result.setStyleSheet(f"color: {theme.DANGER};")
 
     # -- models ----------------------------------------------------------
 
@@ -455,10 +458,10 @@ class ProviderSettingsPage(QWidget):
     def _models_done(self, models: list[dict[str, Any]], provider_id: str) -> None:
         self.models_list.setPlainText("\n".join(str(item.get("id")) for item in models))
         self.test_result.setText(f"Found {len(models)} models.")
-        self.test_result.setStyleSheet("color: #5BD6A2;")
+        self.test_result.setStyleSheet(f"color: {theme.SUCCESS};")
         self.reload(provider_id)
         self.providers_changed.emit()
 
     def _models_failed(self, message: str) -> None:
         self.test_result.setText(f"Discovery failed: {message}")
-        self.test_result.setStyleSheet("color: #FF8A93;")
+        self.test_result.setStyleSheet(f"color: {theme.DANGER};")

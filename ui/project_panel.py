@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import theme
 from .context import AppContext
 from .file_browser import FileBrowserDialog
 from .git_panel import GitPanel
@@ -83,7 +84,7 @@ class ProjectPanel(QWidget):
         self.list.currentRowChanged.connect(self._list_changed)
         left_layout.addWidget(self.list, 1)
         self.empty_hint = muted("No projects yet.\nAttach a folder to begin.", wrap=True)
-        self.empty_hint.setStyleSheet("font-size: 8pt; color: #6E6E76;")
+        self.empty_hint.setStyleSheet(f"font-size: 8pt; color: {theme.FAINT};")
         left_layout.addWidget(self.empty_hint)
         body.addWidget(left)
 
@@ -100,7 +101,7 @@ class ProjectPanel(QWidget):
         self.name_label.setStyleSheet("font-size: 14pt; font-weight: 650;")
         detail_column.addWidget(self.name_label)
         self.path_label = muted("")
-        self.path_label.setStyleSheet("font-size: 8pt; color: #6E6E76;")
+        self.path_label.setStyleSheet(f"font-size: 8pt; color: {theme.FAINT};")
         detail_column.addWidget(self.path_label)
         detail_head.addLayout(detail_column, 1)
 
@@ -116,7 +117,7 @@ class ProjectPanel(QWidget):
         right_layout.addLayout(detail_head)
 
         self.status_label = muted("No project attached.")
-        self.status_label.setStyleSheet("font-size: 9pt; color: #A1A1AA;")
+        self.status_label.setStyleSheet(f"font-size: 9pt; color: {theme.MUTED};")
         right_layout.addWidget(self.status_label)
 
         self.tabs = QTabWidget()
@@ -127,7 +128,7 @@ class ProjectPanel(QWidget):
             "QTextBrowser { background: transparent; border: none; padding: 4px 2px; }"
         )
         self.overview.setHtml(
-            '<p style="color:#A1A1AA;">Attach a project folder to see its summary, '
+            f'<p style="color:{theme.MUTED};">Attach a project folder to see its summary, '
             "structure, dependencies and indexed files.</p>"
         )
         self.tabs.addTab(self.overview, "Overview")
@@ -188,7 +189,8 @@ class ProjectPanel(QWidget):
             self.path_label.setText("")
             self.status_label.setText("No project attached.")
             self.overview.setHtml(
-                '<p style="color:#A1A1AA;">No project attached. Use “Attach folder” to index one.</p>'
+                f'<p style="color:{theme.MUTED};">No project attached. Use “Attach folder” '
+                "to index one.</p>"
             )
             return
         self.name_label.setText(str(project["name"]))

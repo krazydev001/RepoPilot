@@ -6,24 +6,21 @@ import json
 from typing import Any
 
 from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QPixmap
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QPixmap
 from PySide6.QtWidgets import (
-    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
     QSpinBox,
-    QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -115,7 +112,8 @@ class MCPPage(QWidget):
         self._connector_task: MCPConnectorWorker | None = None
         self._connector_busy_key = ""
         self._connector_keys: tuple[str, ...] = ()
-        self._connector_rows: dict[str, int] = {}
+        self._connector_labels: dict[str, dict[str, QLabel]] = {}
+        self._connector_dots: dict[str, QLabel] = {}
         self._connector_buttons: dict[str, dict[str, object]] = {}
         self._busy = False
         self._approval_signature: tuple[str, ...] | None = None
@@ -226,28 +224,9 @@ class MCPPage(QWidget):
                 wrap=True,
             )
         )
-        self.connector_table = QTableWidget(0, 6)
-        self.connector_table.setHorizontalHeaderLabels(
-            ["Connector", "Status", "Last success", "Tools", "Details", "Actions"]
-        )
-        self.connector_table.verticalHeader().setVisible(False)
-        self.connector_table.setEditTriggers(
-            QAbstractItemView.EditTrigger.NoEditTriggers
-        )
-        self.connector_table.setSelectionMode(
-            QAbstractItemView.SelectionMode.NoSelection
-        )
-        self.connector_table.setAlternatingRowColors(False)
-        self.connector_table.setWordWrap(False)
-        header = self.connector_table.horizontalHeader()
-        for column, width in enumerate((130, 120, 180, 110, 260, 300)):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
-            self.connector_table.setColumnWidth(column, width)
-        self.connector_table.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-        )
-        self.connector_table.setMinimumHeight(120)
-        connectors_layout.addWidget(self.connector_table)
+        self.connectors_box = QVBoxLayout()
+        self.connectors_box.setSpacing(6)
+        connectors_layout.addLayout(self.connectors_box)
         layout.addWidget(connectors_card)
 
         # -- tools --------------------------------------------------------
@@ -715,6 +694,12 @@ class MCPPage(QWidget):
         layout.addLayout(buttons)
         dialog.exec()
 
+    def refresh_theme(self) -> None:
+        """Rebuild connector rows so their inline colours follow the palette."""
+
+        self._connector_keys = ()
+        self._refresh_connectors()
+
     def reload(self) -> None:
         service = MCPService(self.ctx.db)
         self.mode_combo.blockSignals(True)
@@ -772,89 +757,136 @@ class MCPPage(QWidget):
         self.port_label.setVisible(transport == "http")
         self._refresh_config()
 
+    def _connector_row(self, key: str, name: str) -> QWidget:
+        row = QFrame()
+        row.setObjectName("ConnectorRow")
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(14, 10, 10, 10)
+        layout.setSpacing(12)
+
+        state_dot = dot(theme.MUTED, 8)
+        layout.addWidget(state_dot, 0, Qt.AlignmentFlag.AlignTop)
+
+        info = QVBoxLayout()
+        info.setSpacing(2)
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        title = label(name, "subtitle")
+        title_row.addWidget(title)
+        status_label = QLabel("Disconnected")
+        status_label.setStyleSheet(f"font-size: 8pt; color: {theme.MUTED};")
+        title_row.addWidget(status_label)
+        title_row.addStretch(1)
+        info.addLayout(title_row)
+        meta = muted("0 tools · no handshake yet", wrap=False)
+        meta.setStyleSheet(f"font-size: 8pt; color: {theme.FAINT}; background: transparent;")
+        info.addWidget(meta)
+        detail = muted("", wrap=False)
+        detail.setStyleSheet(f"font-size: 8pt; color: {theme.MUTED}; background: transparent;")
+        detail.setVisible(False)
+        info.addWidget(detail)
+        layout.addLayout(info, 1)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(2)
+        buttons: dict[str, object] = {}
+        for action, text in (
+            ("connect", "Connect"),
+            ("disconnect", "Disconnect"),
+            ("reconnect", "Reconnect"),
+            ("test", "Test"),
+        ):
+            button = ghost_button(text)
+            button.setToolTip(f"{text} this connector")
+            button.clicked.connect(
+                lambda _checked=False, item_key=key, item_action=action: (
+                    self._connector_action(item_key, item_action)
+                )
+            )
+            buttons[action] = button
+            actions.addWidget(button)
+        layout.addLayout(actions)
+
+        self._connector_labels[key] = {
+            "name": title,
+            "status": status_label,
+            "meta": meta,
+            "detail": detail,
+        }
+        self._connector_dots[key] = state_dot
+        self._connector_buttons[key] = buttons
+        return row
+
     def _refresh_connectors(self) -> None:
         configs = self.ctx.mcp.connector_configs()
         keys = tuple(str(config["key"]) for config in configs)
         if keys != self._connector_keys:
-            self._connector_rows = {}
+            self._connector_labels = {}
             self._connector_buttons = {}
-            self.connector_table.setRowCount(len(configs))
-            for row, config in enumerate(configs):
-                key = str(config["key"])
-                self._connector_rows[key] = row
-                for column in range(5):
-                    self.connector_table.setItem(row, column, QTableWidgetItem(""))
-                actions = QWidget()
-                actions_layout = QHBoxLayout(actions)
-                actions_layout.setContentsMargins(0, 0, 0, 0)
-                actions_layout.setSpacing(5)
-                buttons: dict[str, object] = {}
-                for action, text in (
-                    ("connect", "Connect"),
-                    ("disconnect", "Disconnect"),
-                    ("reconnect", "Reconnect"),
-                    ("test", "Test"),
-                ):
-                    button = ghost_button(text)
-                    button.clicked.connect(
-                        lambda _checked=False, item_key=key, item_action=action: (
-                            self._connector_action(item_key, item_action)
-                        )
-                    )
-                    buttons[action] = button
-                    actions_layout.addWidget(button)
-                self.connector_table.setCellWidget(row, 5, actions)
-                self._connector_buttons[key] = buttons
+            self._connector_dots = {}
+            while self.connectors_box.count():
+                item = self.connectors_box.takeAt(0)
+                widget = item.widget()
+                if widget is not None:
+                    widget.deleteLater()
+            for config in configs:
+                self.connectors_box.addWidget(
+                    self._connector_row(str(config["key"]), str(config["name"]))
+                )
             self._connector_keys = keys
 
         states = {str(state["key"]): state for state in self.ctx.mcp.connector_states()}
-        names = {str(config["key"]): str(config["name"]) for config in configs}
         enabled = self.ctx.mcp.enabled()
         connected_count = 0
+        colors = {
+            "connected": theme.SUCCESS,
+            "connecting": theme.WARNING,
+            "reconnecting": theme.WARNING,
+            "failed": theme.DANGER,
+            "disconnecting": theme.MUTED,
+            "disabled": theme.FAINT,
+            "disconnected": theme.MUTED,
+        }
 
-        def cell(row: int, column: int, text: str, color: str = "") -> QTableWidgetItem:
-            item = QTableWidgetItem(text)
-            if color:
-                item.setForeground(QColor(color))
-            self.connector_table.setItem(row, column, item)
-            return item
-
-        for key, row in self._connector_rows.items():
+        for key in self._connector_keys:
             state = states.get(key, {})
             status = str(state.get("status") or "disconnected")
             if not enabled:
                 status = "disabled"
-            colors = {
-                "connected": theme.SUCCESS,
-                "connecting": theme.WARNING,
-                "reconnecting": theme.WARNING,
-                "failed": theme.DANGER,
-                "disconnecting": theme.MUTED,
-                "disabled": theme.FAINT,
-                "disconnected": theme.MUTED,
-            }
-            cell(row, 0, names.get(key, key))
-            cell(row, 1, status.replace("_", " ").title(), colors.get(status, theme.MUTED))
+            labels = self._connector_labels.get(key)
+            if labels is None:
+                continue
+            color = colors.get(status, theme.MUTED)
             if status == "connected":
                 connected_count += 1
             last_success = str(state.get("last_success") or "")
-            cell(row, 2, last_success.replace("T", " ").replace("+00:00", "") or "never")
-            tools = list(state.get("tools") or [])
-            tools_item = cell(row, 3, f"{len(tools)} discovered" if tools else "0 tools")
-            if tools:
-                tools_item.setToolTip(", ".join(str(tool) for tool in tools[:30]))
+            last_success = last_success.replace("T", " ").replace("+00:00", "")
+            tools = [str(tool) for tool in state.get("tools") or []]
             result = dict(state.get("result") or {})
-            detail = str(result.get("message") or state.get("error") or "—")
-            detail_item = cell(row, 4, detail.replace("\n", " ")[:160])
-            suggestion = str(result.get("suggestion") or "")
+            message = str(result.get("message") or state.get("error") or "").strip()
+            suggestion = str(result.get("suggestion") or "").strip()
+
+            labels["status"].setText(status.replace("_", " ").title())
+            labels["status"].setStyleSheet(f"font-size: 8pt; color: {color};")
+            meta = f"{len(tools)} tool{'s' if len(tools) != 1 else ''}"
+            meta += f" · last success {last_success}" if last_success else " · no handshake yet"
+            labels["meta"].setText(meta)
+            if tools:
+                labels["meta"].setToolTip(", ".join(tools[:30]))
+            labels["detail"].setText(message.replace("\n", " ")[:200])
+            labels["detail"].setVisible(bool(message))
+            labels["detail"].setStyleSheet(f"font-size: 8pt; color: {color};")
+            tooltip = message
             if suggestion:
-                detail_item.setToolTip(f"{detail}\n\nRecovery: {suggestion}")
-            else:
-                detail_item.setToolTip(detail)
+                tooltip = f"{message}\n\nRecovery: {suggestion}"
+            for widget in (*labels.values(), self._connector_dots[key]):
+                widget.setToolTip(tooltip)
+            self._connector_dots[key].setStyleSheet(
+                f"background-color: {color}; border-radius: 4px;"
+            )
 
             busy_key = self._connector_busy_key == key
-            buttons = self._connector_buttons.get(key, {})
-            for action, button in buttons.items():
+            for button in self._connector_buttons.get(key, {}).values():
                 button.setEnabled(enabled and not busy_key and not self._busy)
 
         self.connector_badge.setText(f"{connected_count} connected")

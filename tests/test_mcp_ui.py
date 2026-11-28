@@ -62,12 +62,14 @@ def test_connector_table_reports_real_statuses(qapp, tmp_path, monkeypatch):
 
     page = MCPPage(ctx)
     try:
-        assert page.connector_table.rowCount() == 2
-        assert page.connector_table.item(0, 0).text() == "Good connector"
-        assert page.connector_table.item(0, 1).text() == "Connected"
-        assert page.connector_table.item(0, 3).text() == "2 discovered"
-        assert page.connector_table.item(1, 1).text() == "Failed"
-        assert "refused" in page.connector_table.item(1, 4).text().lower()
+        assert page.connectors_box.count() == 2
+        good = page._connector_labels["good"]
+        bad = page._connector_labels["bad"]
+        assert good["name"].text() == "Good connector"
+        assert good["status"].text() == "Connected"
+        assert good["meta"].text().startswith("2 tools")
+        assert bad["status"].text() == "Failed"
+        assert "refused" in bad["detail"].text().lower()
         assert page.connector_badge.text() == "1 connected"
         assert page._connector_buttons["good"]["disconnect"].isEnabled()
         assert page._connector_buttons["bad"]["connect"].isEnabled()

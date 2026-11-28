@@ -72,11 +72,12 @@ class AppearancePage(QWidget):
             button.setMinimumHeight(42)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setStyleSheet(
-                "QPushButton { border: 1px solid #26262C; border-radius: 11px;"
+                f"QPushButton {{ border: 1px solid {theme.BORDER}; border-radius: 11px;"
                 " padding: 0 14px; background: transparent; text-align: left;"
                 f" color: {color}; font-size: 9pt; }}"
-                "QPushButton:hover { background: #16161C; }"
-                f"QPushButton:checked {{ border-color: {color}; background: #16161C; }}"
+                f"QPushButton:hover {{ background: {theme.SURFACE_RAISED}; }}"
+                f"QPushButton:checked {{ border-color: {color};"
+                f" background: {theme.SURFACE_RAISED}; }}"
             )
             button.setProperty("accentColor", color)
             button.clicked.connect(self._update_preview)

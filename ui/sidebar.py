@@ -71,6 +71,7 @@ class Sidebar(QWidget):
     project_requested = Signal()
     search_toggled = Signal(bool)
     collapse_toggled = Signal(bool)
+    theme_toggled = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -79,6 +80,8 @@ class Sidebar(QWidget):
         self._mode = "manual"
         self._nav_buttons: dict[str, QPushButton] = {}
         self._titles: dict[str, str] = {}
+        self._activity_state = "ready"
+        self._activity_detail = ""
 
         self.setFixedWidth(EXPANDED_WIDTH)
         root = QVBoxLayout(self)
@@ -96,11 +99,13 @@ class Sidebar(QWidget):
         self._logo.setFixedSize(22, 22)
         top.addWidget(self._logo)
         self.brand_label = QLabel("RepoPilot")
-        self.brand_label.setStyleSheet(
-            "font-size: 13pt; font-weight: 700; letter-spacing: -0.1px; color: #EDE9FE;"
-        )
+        self.brand_label.setObjectName("BrandLabel")
         top.addWidget(self.brand_label)
         top.addStretch(1)
+        self.theme_button = icon_button(self._theme_icon(), self._theme_tooltip())
+        self.theme_button.setObjectName("ThemeToggle")
+        self.theme_button.clicked.connect(self.theme_toggled)
+        top.addWidget(self.theme_button)
         self.search_button = icon_button("search", "Search conversations")
         self.search_button.setObjectName("SidebarSearch")
         self.search_button.clicked.connect(self._toggle_search)
@@ -193,7 +198,9 @@ class Sidebar(QWidget):
         self.activity_dot.setObjectName("ActivityDot")
         self.activity_label = QLabel("Ready")
         self.activity_label.setObjectName("ActivityChip")
-        self.activity_label.setStyleSheet("border: none; padding: 0; color: #8A8A94; font-size: 8pt;")
+        self.activity_label.setStyleSheet(
+            f"border: none; padding: 0; color: {theme.MUTED}; font-size: 8pt;"
+        )
         activity_row.addWidget(self.activity_dot)
         activity_row.addWidget(self.activity_label, 1)
         root.addWidget(self.activity_pill)
@@ -231,22 +238,14 @@ class Sidebar(QWidget):
         provider_layout.setSpacing(8)
         self.provider_dot = dot(theme.FAINT, 7)
         self.provider_button = QPushButton("Checking providers…")
-        self.provider_button.setProperty("variant", "ghost")
+        self.provider_button.setObjectName("ProviderButton")
         self.provider_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.provider_button.setStyleSheet(
-            "QPushButton { padding: 0; text-align: left; color: #B0B0BA; font-size: 9pt; }"
-            "QPushButton:hover { color: #F5F5F5; }"
-        )
         self.provider_button.clicked.connect(self.providers_requested)
         provider_layout.addWidget(self.provider_button, 1)
         root.addWidget(self.provider_row)
 
         self.profile_row = QFrame()
         self.profile_row.setObjectName("WorkspaceCard")
-        self.profile_row.setStyleSheet(
-            "QFrame#WorkspaceCard { background-color: #101014; border: 1px solid #232329;"
-            " border-radius: 10px; }"
-        )
         profile = QHBoxLayout(self.profile_row)
         profile.setContentsMargins(10, 8, 10, 8)
         profile.setSpacing(9)
@@ -259,7 +258,7 @@ class Sidebar(QWidget):
         self.profile_name.setStyleSheet("font-size: 9pt; font-weight: 600;")
         profile_text.addWidget(self.profile_name)
         self.profile_detail = muted("On-device data", wrap=False)
-        self.profile_detail.setStyleSheet("font-size: 8pt; color: #8A8A94; background: transparent;")
+        self.profile_detail.setStyleSheet("font-size: 8pt; background: transparent;")
         profile_text.addWidget(self.profile_detail)
         profile.addLayout(profile_text)
         profile.addStretch(1)
@@ -411,14 +410,14 @@ class Sidebar(QWidget):
         text, icon_name = MODE_META[selected]
         accent = theme.mode_accent(selected)
         self.mode_label.setText(f"{text} mode")
-        self.mode_label.setStyleSheet(f"color: #C4C4CC; font-size: 8pt;")
+        self.mode_label.setStyleSheet(f"color: {theme.MUTED}; font-size: 8pt;")
         self.mode_dot.setStyleSheet("background-color: #F472B6; border-radius: 3px;")
         for key, pip in self.mode_pips.items():
             active = key == selected
             pip.setFixedSize(7, 7)
             pip.setStyleSheet(
                 f"background-color: {PIP_COLORS[key]}; border-radius: 2px;"
-                f" border: {'1px solid #F4F4F7' if active else '1px solid transparent'};"
+                f" border: {'1px solid ' + theme.TEXT if active else '1px solid transparent'};"
             )
         self.mode_dot.setToolTip(MODE_DESCRIPTION.get(selected, text))
         self.mode_label.setToolTip(MODE_DESCRIPTION.get(selected, text))
@@ -431,14 +430,16 @@ class Sidebar(QWidget):
 
     def set_activity(self, state: str, detail: str = "") -> None:
         text, color = ACTIVITY_META.get(str(state), (str(state).title() or "Ready", theme.FAINT))
+        self._activity_state = str(state)
+        self._activity_detail = detail
         self.activity_label.setText(text)
         self.activity_label.setToolTip(detail or text)
         self.activity_label.setStyleSheet(
-            f"color: {color if state != 'ready' else '#7EE2B8'}; font-size: 9pt;"
+            f"color: {color if state != 'ready' else theme.SUCCESS}; font-size: 9pt;"
             " border: none; padding: 0; background: transparent;"
         )
         self.activity_dot.setStyleSheet(
-            f"background-color: {color if state != 'ready' else '#4ADE80'}; border-radius: 3px;"
+            f"background-color: {color if state != 'ready' else theme.SUCCESS}; border-radius: 3px;"
         )
 
     def set_project(self, project: dict[str, Any] | None) -> None:
@@ -535,6 +536,42 @@ class Sidebar(QWidget):
 
     def refresh_font(self) -> None:
         self.brand_label.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))
+
+    # -- appearance -------------------------------------------------------
+
+    @staticmethod
+    def _theme_icon() -> str:
+        return "moon" if theme.is_light() else "sun"
+
+    def _theme_tooltip(self) -> str:
+        return "Switch to dark mode" if theme.is_light() else "Switch to light mode"
+
+    def refresh_theme(self) -> None:
+        """Re-colour icons and inline styles after a palette change."""
+
+        self.theme_button.setIcon(icon(self._theme_icon(), theme.MUTED, 18))
+        self.theme_button.setToolTip(self._theme_tooltip())
+        self.search_button.setIcon(icon("search", theme.MUTED, 18))
+        self.collapse_button.setIcon(
+            icon("panel-left", theme.MUTED, 16 if self._collapsed else 18)
+        )
+        self.settings_button.setIcon(icon("settings", theme.MUTED, 18))
+        for name, button in self._nav_buttons.items():
+            selected_icon(button, button.isChecked())
+            button.setIcon(
+                icon(
+                    next(i for k, _t, i in NAV_ITEMS if k == name),
+                    theme.TEXT if button.isChecked() else theme.MUTED,
+                    18,
+                )
+            )
+        self.mode_label.setStyleSheet(f"color: {theme.MUTED}; font-size: 8pt;")
+        self.activity_label.setStyleSheet(
+            f"color: {theme.MUTED}; border: none; padding: 0; background: transparent;"
+        )
+        self.set_mode(self._mode)
+        self.set_activity(self._activity_state, self._activity_detail)
+        self.update()
 
 
 PIP_COLORS = {

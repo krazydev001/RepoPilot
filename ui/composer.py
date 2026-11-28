@@ -111,7 +111,7 @@ class ComposerShell(QFrame):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         rect = QRectF(self.rect()).adjusted(0.9, 0.9, -0.9, -0.9)
-        pen = QPen(QColor("#8B5CF6" if self._focused else "#2B2B34"), 1.2)
+        pen = QPen(QColor(theme.accent() if self._focused else theme.BORDER_STRONG), 1.2)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -247,11 +247,13 @@ class Composer(QWidget):
 
         controls.addStretch(1)
 
-        self.send_button = round_button("arrow-up", "Send (Enter)", icon_color="#E7E7EC")
+        self.send_button = round_button("arrow-up", "Send (Enter)", icon_color=theme.TEXT)
         self.send_button.clicked.connect(self._submit)
         controls.addWidget(self.send_button)
 
-        self.stop_button = round_button("stop", "Stop generating", variant="stop", icon_color="#0A0C0F")
+        self.stop_button = round_button(
+            "stop", "Stop generating", variant="stop", icon_color=theme.BACKGROUND
+        )
         self.stop_button.hide()
         self.stop_button.clicked.connect(self.stop_requested)
         controls.addWidget(self.stop_button)
@@ -262,6 +264,14 @@ class Composer(QWidget):
         self._update_send_state()
 
     # -- attachments -----------------------------------------------------
+
+    def refresh_theme(self) -> None:
+        """Re-colour the send/stop icons after a palette change."""
+
+        self.send_button.setIcon(icon("arrow-up", theme.TEXT, 17))
+        self.stop_button.setIcon(icon("stop", theme.BACKGROUND, 17))
+        self.refresh_models_button.setIcon(icon("refresh", theme.MUTED, 16))
+        self.update()
 
     def attachments(self) -> list[dict[str, Any]]:
         return list(self._attachments)

@@ -102,13 +102,13 @@ class ChatPage(QWidget):
         self.title_label.setCursor(Qt.CursorShape.ArrowCursor)
         self.title_label.setStyleSheet(
             "QPushButton { background: transparent; border: none; padding: 0;"
-            " text-align: left; font-size: 13pt; font-weight: 600; color: #F4F4F7; }"
+            f" text-align: left; font-size: 13pt; font-weight: 600; color: {theme.TEXT}; }}"
         )
         self.title_label.setEnabled(True)
         self.title_label.clicked.connect(self._open_conversation_menu)
         title_column.addWidget(self.title_label)
         self.meta_label = muted("Review proposed changes", wrap=False)
-        self.meta_label.setStyleSheet("font-size: 9pt; color: #8A8A94;")
+        self.meta_label.setStyleSheet(f"font-size: 9pt; color: {theme.MUTED};")
         title_column.addWidget(self.meta_label)
         header_layout.addLayout(title_column, 1)
 
@@ -116,8 +116,8 @@ class ChatPage(QWidget):
         self.project_button.setProperty("variant", "ghost")
         self.project_button.setStyleSheet(
             "QPushButton { background: transparent; border: none; padding: 6px 8px;"
-            " color: #9A9AA5; font-size: 9pt; }"
-            "QPushButton:hover { color: #F2F2F5; }"
+            f" color: {theme.MUTED}; font-size: 9pt; }}"
+            f"QPushButton:hover {{ color: {theme.TEXT}; }}"
         )
         self.project_button.setIcon(icon("folder", theme.MUTED, 15))
         self.project_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -130,10 +130,10 @@ class ChatPage(QWidget):
         self.model_button.setProperty("variant", "ghost")
         self.model_button.setStyleSheet(
             "QPushButton { background: transparent; border: none; padding: 6px 8px;"
-            " color: #B9A9F5; font-size: 9pt; }"
-            "QPushButton:hover { color: #EDE9FE; }"
+            f" color: {theme.accent()}; font-size: 9pt; }}"
+            f"QPushButton:hover {{ color: {theme.TEXT}; }}"
         )
-        self.model_button.setIcon(icon("layers", "#C4B5FD", 15))
+        self.model_button.setIcon(icon("layers", theme.accent(), 15))
         self.model_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.model_button.setMaximumWidth(330)
         self.model_button.setToolTip("Active provider and model")
@@ -191,14 +191,14 @@ class ChatPage(QWidget):
             )
             glow.setColorAt(0.0, QColor(124, 92, 246, 30))
             glow.setColorAt(0.55, QColor(124, 92, 246, 8))
-            glow.setColorAt(1.0, QColor(10, 10, 12, 0))
+            glow.setColorAt(1.0, QColor(theme.BACKGROUND))
             painter.fillRect(self.rect(), glow)
             hero = QRadialGradient(
                 QPointF(self.width() * 0.5, self.height() * 0.34),
                 max(320, self.width() * 0.34),
             )
             hero.setColorAt(0.0, QColor(109, 74, 255, 22))
-            hero.setColorAt(1.0, QColor(10, 10, 12, 0))
+            hero.setColorAt(1.0, QColor(theme.BACKGROUND))
             painter.fillRect(self.rect(), hero)
         painter.end()
 
@@ -206,6 +206,32 @@ class ChatPage(QWidget):
         """Re-read appearance settings that are painted rather than styled."""
 
         self._glow = str(self.ctx.setting("background_glow", "true")).strip().lower() != "false"
+        self.update()
+
+    def refresh_theme(self) -> None:
+        """Re-colour header labels, icons and the composer after a palette change."""
+
+        self.title_label.setStyleSheet(
+            "QPushButton { background: transparent; border: none; padding: 0;"
+            f" text-align: left; font-size: 13pt; font-weight: 600; color: {theme.TEXT}; }}"
+        )
+        self.meta_label.setStyleSheet(f"font-size: 9pt; color: {theme.MUTED};")
+        self.project_button.setStyleSheet(
+            "QPushButton { background: transparent; border: none; padding: 6px 8px;"
+            f" color: {theme.MUTED}; font-size: 9pt; }}"
+            f"QPushButton:hover {{ color: {theme.TEXT}; }}"
+        )
+        self.project_button.setIcon(icon("folder", theme.MUTED, 15))
+        self.model_button.setStyleSheet(
+            "QPushButton { background: transparent; border: none; padding: 6px 8px;"
+            f" color: {theme.accent()}; font-size: 9pt; }}"
+            f"QPushButton:hover {{ color: {theme.TEXT}; }}"
+        )
+        self.model_button.setIcon(icon("layers", theme.accent(), 15))
+        composer = getattr(self, "composer", None)
+        if composer is not None:
+            composer.refresh_theme()
+        self.transcript.refresh_theme()
         self.update()
 
     # -- data loading ----------------------------------------------------

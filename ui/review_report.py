@@ -352,7 +352,7 @@ class ReviewReportWidget(QWidget):
         counts = report.get("counts") or {}
         for severity in SEVERITIES:
             chip = badge(f"{severity} {counts.get(severity, 0)}")
-            color = SEVERITY_COLORS.get(severity, "#A1A5B0")
+            color = SEVERITY_COLORS.get(severity, theme.MUTED)
             chip.setStyleSheet(
                 f"background-color: {theme.SURFACE}; border: 1px solid {color}; color: {color};"
                 "border-radius: 8px; padding: 2px 8px; font-size: 8pt;"
@@ -376,7 +376,7 @@ class ReviewReportWidget(QWidget):
                     str(finding.get("title") or ""),
                 ]
             )
-            color = SEVERITY_COLORS.get(str(finding.get("severity")), "#A1A5B0")
+            color = SEVERITY_COLORS.get(str(finding.get("severity")), theme.MUTED)
             item.setData(0, Qt.ItemDataRole.UserRole, index)
             item.setToolTip(0, f"{finding.get('confidence')} · {finding.get('source')}")
             item.setForeground(0, QColor(color))
@@ -385,7 +385,7 @@ class ReviewReportWidget(QWidget):
             self.tree.setCurrentItem(self.tree.topLevelItem(0))
         elif not self.tree.topLevelItemCount():
             self.detail.setText(
-                '<p style="color:#A1A5B0;">No findings match the current filters.</p>'
+                f'<p style="color:{theme.MUTED};">No findings match the current filters.</p>'
             )
 
     def _selection_changed(self, item: QTreeWidgetItem | None, _previous=None) -> None:

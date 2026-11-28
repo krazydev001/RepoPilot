@@ -57,10 +57,8 @@ class SettingsWindow(QDialog):
         layout.setSpacing(0)
 
         rail = QWidget()
+        rail.setObjectName("Sidebar")
         rail.setFixedWidth(228)
-        rail.setStyleSheet(
-            f"background-color: {theme.SIDEBAR}; border-right: 1px solid {theme.BORDER};"
-        )
         rail_layout = QVBoxLayout(rail)
         rail_layout.setContentsMargins(14, 18, 14, 14)
         rail_layout.setSpacing(12)
@@ -82,7 +80,7 @@ class SettingsWindow(QDialog):
         rail_layout.addWidget(self.nav, 1)
         footer = QLabel("Local data · keys in Credential Manager")
         footer.setWordWrap(True)
-        footer.setStyleSheet("font-size: 8pt; color: #5C5C64;")
+        footer.setStyleSheet(f"font-size: 8pt; color: {theme.FAINT};")
         rail_layout.addWidget(footer)
         layout.addWidget(rail)
 

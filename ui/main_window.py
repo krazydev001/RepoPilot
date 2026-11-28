@@ -132,6 +132,7 @@ class MainWindow(QMainWindow):
         self.sidebar.settings_requested.connect(lambda: self.open_settings("general"))
         self.sidebar.providers_requested.connect(lambda: self.open_settings("providers"))
         self.sidebar.project_requested.connect(lambda: self.show_page("projects"))
+        self.sidebar.theme_toggled.connect(self.toggle_theme)
 
         self.chat_page.conversations_changed.connect(self.refresh_conversations)
         self.chat_page.open_page_requested.connect(self.show_page)
@@ -155,6 +156,25 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+2"), self, activated=lambda: self.show_page("projects"))
         QShortcut(QKeySequence("Ctrl+K"), self, activated=self.sidebar.search_button.click)
         QShortcut(QKeySequence("Ctrl+,"), self, activated=lambda: self.open_settings("general"))
+
+    def toggle_theme(self) -> None:
+        """Switch between the light and dark appearance and restyle live windows."""
+
+        mode = theme.toggle_theme_mode()
+        self.ctx.db.set_settings({"theme_mode": mode})
+        app = QApplication.instance()
+        if app is not None:
+            theme.apply_theme(
+                app,
+                self.ctx.setting("accent", theme.ACCENT),
+                self.ctx.setting_int("font_size", 10),
+            )
+            theme.refresh_widgets()
+        self.chat_page.refresh_appearance()
+        theme.apply_native_title_bar(self)
+        if self.settings_window is not None:
+            theme.apply_native_title_bar(self.settings_window)
+        toast_message(self, "Light appearance on." if theme.is_light() else "Dark appearance on.")
 
     # -- navigation -------------------------------------------------------
 

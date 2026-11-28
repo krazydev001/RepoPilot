@@ -26,6 +26,7 @@ _ICONS: dict[str, str] = {
     "key": "<path d='M21 2l-2 2M15.5 7.5L19 4M10.5 12.5a5.5 5.5 0 10-7.8 7.8 5.5 5.5 0 007.8-7.8zM10.5 12.5L21 2'/>",
     "layers": "<path d='M12 3l9 5-9 5-9-5z'/><path d='M3 13l9 5 9-5'/>",
     "moon": "<path d='M20 14.5A8.5 8.5 0 019.5 4 7 7 0 1020 14.5z'/>",
+    "sun": "<circle cx='12' cy='12' r='4'/><path d='M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4'/>",
     "git-branch": "<path d='M6 3v12'/><circle cx='18' cy='6' r='3'/><circle cx='6' cy='18' r='3'/><path d='M18 9a9 9 0 01-9 9'/>",
     "server": "<rect x='3' y='4' width='18' height='6' rx='2'/><rect x='3' y='14' width='18' height='6' rx='2'/><path d='M7 7h.01M7 17h.01'/>",
     "chevron-down": "<path d='M6 9l6 6 6-6'/>",

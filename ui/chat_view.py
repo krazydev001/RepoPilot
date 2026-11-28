@@ -172,7 +172,7 @@ class MessageWidget(QWidget):
             header.setSpacing(6)
             header.addStretch(1)
             self.time_label = muted(_format_time(message), wrap=False)
-            self.time_label.setStyleSheet("font-size: 8pt; color: #6E6E76;")
+            self.time_label.setStyleSheet(f"font-size: 8pt; color: {theme.FAINT};")
             header.addWidget(self.time_label)
             outer.addLayout(header)
 
@@ -236,22 +236,22 @@ class MessageWidget(QWidget):
             header.addWidget(self.activity_label)
             if meta.get("model"):
                 model_label = muted(str(meta["model"]), wrap=False)
-                model_label.setStyleSheet("font-size: 8pt; color: #6E6E76;")
+                model_label.setStyleSheet(f"font-size: 8pt; color: {theme.FAINT};")
                 header.addWidget(model_label)
             stamp = QLabel(_format_time(message))
-            stamp.setStyleSheet("font-size: 8pt; color: #5C5C64;")
+            stamp.setStyleSheet(f"font-size: 8pt; color: {theme.FAINT};")
             header.addWidget(stamp)
             if meta.get("context_files"):
                 files = meta["context_files"]
                 context = muted(
                     f"{len(files)} file{'s' if len(files) != 1 else ''}", wrap=False
                 )
-                context.setStyleSheet("font-size: 8pt; color: #6E6E76;")
+                context.setStyleSheet(f"font-size: 8pt; color: {theme.FAINT};")
                 context.setToolTip("\n".join(str(item.get("path")) for item in files[:40]))
                 header.addWidget(context)
             if meta.get("stopped"):
                 stopped = muted("stopped", wrap=False)
-                stopped.setStyleSheet("font-size: 8pt; color: #6E6E76;")
+                stopped.setStyleSheet(f"font-size: 8pt; color: {theme.FAINT};")
                 header.addWidget(stopped)
             header.addStretch(1)
 
@@ -283,7 +283,7 @@ class MessageWidget(QWidget):
         self.error_label = QLabel()
         self.error_label.setProperty("role", "error")
         self.error_label.setWordWrap(True)
-        self.error_label.setStyleSheet("font-size: 9pt; color: #FF7A85;")
+        self.error_label.setStyleSheet(f"font-size: 9pt; color: {theme.DANGER};")
         self.error_label.setVisible(False)
         outer.addWidget(self.error_label)
 
@@ -611,3 +611,9 @@ class ChatView(QScrollArea):
 
         for widget in self.findChildren(MessageWidget):
             widget.refresh_markdown()
+
+    def refresh_theme(self) -> None:
+        """Re-render transcript text after the palette changed."""
+
+        self.refresh_markdown()
+        self.update()

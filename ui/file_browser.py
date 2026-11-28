@@ -17,8 +17,8 @@ from PySide6.QtWidgets import (
 )
 
 from .file_viewer import FileViewerDialog
+from . import theme
 from .icons import icon
-from .theme import MUTED
 from .widgets import ghost_button, label, muted
 
 
@@ -40,10 +40,10 @@ class FileBrowserDialog(QDialog):
         title_column = QVBoxLayout()
         title_column.setSpacing(1)
         title = label(str(project.get("name") or "Project"), "subtitle")
-        title.setStyleSheet("color: #F5F5F5; font-size: 12pt; font-weight: 600;")
+        title.setStyleSheet(f"color: {theme.TEXT}; font-size: 12pt; font-weight: 600;")
         title_column.addWidget(title)
         path = muted(str(project.get("root_path") or ""), wrap=False)
-        path.setStyleSheet("font-size: 8pt; color: #6E6E76;")
+        path.setStyleSheet(f"font-size: 8pt; color: {theme.FAINT};")
         title_column.addWidget(path)
         header.addLayout(title_column, 1)
         self.open_button = QPushButton("Open file")
@@ -73,7 +73,7 @@ class FileBrowserDialog(QDialog):
         layout.addWidget(self.tree, 1)
 
         hint = muted("Double-click a file to open it read-only. Nothing is edited or run here.")
-        hint.setStyleSheet("font-size: 8pt; color: #6E6E76;")
+        hint.setStyleSheet(f"font-size: 8pt; color: {theme.FAINT};")
         layout.addWidget(hint)
 
         self._build()
@@ -92,7 +92,7 @@ class FileBrowserDialog(QDialog):
         path = str(node.get("path") or "")
         if node.get("type") == "directory":
             item.setData(0, Qt.ItemDataRole.UserRole, ("dir", path))
-            item.setIcon(0, icon("folder", MUTED, 15))
+            item.setIcon(0, icon("folder", theme.MUTED, 15))
             for child in node.get("children") or []:
                 item.addChild(self._make_item(child))
         else:
@@ -104,7 +104,7 @@ class FileBrowserDialog(QDialog):
             item.setText(0, f"{node.get('name')}    {' · '.join(flags)}")
             item.setToolTip(0, path)
             item.setData(0, Qt.ItemDataRole.UserRole, ("file", path))
-            item.setIcon(0, icon("file-text", MUTED, 15))
+            item.setIcon(0, icon("file-text", theme.MUTED, 15))
             self._items_by_path[path] = item
         return item
 

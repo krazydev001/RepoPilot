@@ -5,9 +5,10 @@ from __future__ import annotations
 import sys
 import traceback
 
+from PySide6.QtCore import QLockFile
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from repopilot.config import APP_NAME, ensure_dirs
+from repopilot.config import APP_NAME, DATA_DIR, ensure_dirs
 from repopilot.db import DatabaseInitializationError
 
 from . import motion, theme
@@ -15,35 +16,14 @@ from .context import build_context
 from .main_window import MainWindow
 
 
-def use_dark_title_bar(window) -> bool:
-    """Ask Windows for a dark native title bar so the chrome matches the app.
+def use_dark_title_bar(window, dark: bool | None = None) -> bool:
+    """Ask Windows for a title bar that matches the active appearance.
 
     Returns True when the DWM attribute was accepted. Any failure is harmless:
     the window simply keeps the system title-bar colour.
     """
 
-    if sys.platform != "win32":
-        return False
-    try:
-        import ctypes
-
-        value = ctypes.c_int(1)
-        handle = int(window.winId())
-        if not handle:
-            return False
-        dwmapi = ctypes.windll.dwmapi
-        for attribute in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (new, old)
-            result = dwmapi.DwmSetWindowAttribute(
-                handle,
-                ctypes.c_uint(attribute),
-                ctypes.byref(value),
-                ctypes.sizeof(value),
-            )
-            if result == 0:
-                return True
-    except Exception:
-        return False
-    return False
+    return theme.apply_native_title_bar(window, dark)
 
 
 def run(argv: list[str] | None = None) -> int:
@@ -52,6 +32,20 @@ def run(argv: list[str] | None = None) -> int:
     app.setApplicationDisplayName(APP_NAME)
     app.setOrganizationName(APP_NAME)
     ensure_dirs()
+
+    # One GUI instance per data directory: stale locks from a crash are reclaimed
+    # once the recorded process is gone.
+    instance_lock = QLockFile(str(DATA_DIR / "repopilot.lock"))
+    instance_lock.setStaleLockTime(30_000)
+    if not instance_lock.tryLock(100):
+        QMessageBox.information(
+            None,
+            APP_NAME,
+            f"{APP_NAME} is already running. Switch to its window instead of "
+            "starting a second copy.",
+        )
+        return 0
+    app._instance_lock = instance_lock
 
     try:
         ctx = build_context()
@@ -70,6 +64,7 @@ def run(argv: list[str] | None = None) -> int:
         )
         return 1
 
+    theme.set_theme_mode(ctx.setting("theme_mode", "light"))
     theme.apply_theme(
         app,
         ctx.setting("accent", theme.ACCENT),
