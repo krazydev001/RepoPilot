@@ -14,6 +14,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
+try:  # pragma: no cover - stdlib name changed in 3.11
+    import tomllib
+except ImportError:  # pragma: no cover - Python 3.10 compatibility
+    import tomli as tomllib  # type: ignore[no-redef]
+
 from ..config import (
     APP_NAME,
     DATA_DIR,
@@ -35,6 +40,12 @@ from .lifecycle import MCPServerLifecycle, endpoint_url
 from .local_apps import LocalAppStore
 from .logging_utils import log_event
 from .service import MCPService, TOOL_DEFINITIONS, redact_text
+
+# User-level config files for the clients RepoPilot can configure itself.
+CLIENT_CONFIG_PATHS: dict[str, tuple[str, ...]] = {
+    "claude": (".claude.json",),
+    "codex": (".codex", "config.toml"),
+}
 
 CLIENTS: list[dict[str, str]] = [
     {
@@ -93,12 +104,15 @@ def _normal_port(port: int) -> int:
 
 
 def _environment(data_dir: Path | None = None) -> dict[str, str]:
-    return {
-        "PYTHONPATH": str(ROOT / "src"),
+    environment = {
         "REPOPILOT_DATA_DIR": str(data_dir or DATA_DIR),
         "PYTHONUTF8": "1",
         "PYTHONUNBUFFERED": "1",
     }
+    # A frozen build already contains its modules; a source checkout does not.
+    if not getattr(sys, "frozen", False):
+        environment["PYTHONPATH"] = str(ROOT / "src")
+    return environment
 
 
 def _endpoint(port: int) -> str:
@@ -171,6 +185,106 @@ def client_config(client: str, transport: str, port: int) -> str:
         )
         return _json(payload)
     raise ValueError(f"Unknown MCP client: {client}")
+
+
+def client_config_path(client: str) -> Path:
+    """Return the user-level config file RepoPilot can safely update."""
+
+    parts = CLIENT_CONFIG_PATHS.get(client)
+    if parts is None:
+        raise ValueError(f"No installable config path is known for client: {client}")
+    return Path.home().joinpath(*parts)
+
+
+def _replace_toml_section(text: str, section: str, body: str) -> str:
+    """Replace one TOML table without disturbing unrelated client settings."""
+
+    header = f"[{section}]"
+    lines = text.splitlines()
+    start = next((index for index, line in enumerate(lines) if line.strip() == header), None)
+    replacement = [header, *body.rstrip().splitlines()]
+    if start is None:
+        prefix = text.rstrip()
+        return f"{prefix}\n\n" + "\n".join(replacement) + "\n" if prefix else "\n".join(replacement) + "\n"
+    end = len(lines)
+    for index in range(start + 1, len(lines)):
+        if lines[index].lstrip().startswith("["):
+            end = index
+            break
+    return "\n".join([*lines[:start], *replacement, *lines[end:]]).rstrip() + "\n"
+
+
+def install_client_config(
+    client: str,
+    transport: str = "stdio",
+    port: int = MCP_DEFAULT_PORT,
+    path: Path | None = None,
+) -> tuple[bool, str]:
+    """Install RepoPilot into a client's own config, preserving other settings."""
+
+    target = Path(path).expanduser() if path is not None else client_config_path(client)
+    generated = client_config(client, transport, port)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if client == "claude":
+            server = json.loads(generated)["mcpServers"]["repopilot"]
+            document: dict[str, Any] = {}
+            if target.exists() and target.stat().st_size:
+                document = json.loads(target.read_text(encoding="utf-8"))
+                if not isinstance(document, dict):
+                    raise ValueError("expected a JSON object")
+            servers = document.setdefault("mcpServers", {})
+            if not isinstance(servers, dict):
+                raise ValueError("mcpServers must be a JSON object")
+            servers["repopilot"] = server
+            target.write_text(
+                json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
+        elif client == "codex":
+            section = "mcp_servers.repopilot"
+            body = generated.split("\n", 1)[1]
+            existing = target.read_text(encoding="utf-8") if target.exists() else ""
+            if existing.strip():
+                tomllib.loads(existing)
+            target.write_text(_replace_toml_section(existing, section, body), encoding="utf-8")
+        else:
+            return False, f"Automatic install is not available for {client}. Copy its config instead."
+    except Exception as exc:
+        return False, f"Could not update {target}: {exc}"
+    return True, f"Installed RepoPilot for {client} at {target}."
+
+
+def connection_prompt(
+    client: str,
+    transport: str = "http",
+    port: int = MCP_DEFAULT_PORT,
+    project_id: str = "",
+) -> str:
+    """Return a prompt an MCP client can paste to connect and verify RepoPilot."""
+
+    name = next((item["name"] for item in CLIENTS if item["key"] == client), client)
+    try:
+        config_text = client_config(client, transport, port)
+    except Exception:  # pragma: no cover - custom connectors have no preset config
+        config_text = "Use the connector configuration shown in RepoPilot Settings."
+    project = (
+        f'Use project_id "{project_id}".'
+        if project_id
+        else "First find an authorized project, then use its project_id."
+    )
+    return (
+        f"Connect {name} to the local RepoPilot MCP server and verify its tools.\n\n"
+        "Report a STATUS line after each step:\n"
+        "1. CONFIG — apply this client config and report the endpoint/transport.\n"
+        "2. HANDSHAKE — initialize the MCP session and report PASS/FAIL.\n"
+        "3. DISCOVERY — list tools and report the exact count and names.\n"
+        "4. TOOL CALL — call repopilot_get_project_info, then repopilot_search_files "
+        f"with a short query, and report the real result. {project}\n"
+        "5. RESULT — say whether RepoPilot MCP is fully working.\n\n"
+        f"Endpoint: {_endpoint(port)}\n\n"
+        "Client config:\n"
+        f"{config_text}\n"
+    )
 
 
 def _opencode_cli() -> str:
@@ -323,8 +437,19 @@ class MCPManager:
         return redact_text(data[-limit:], limit)
 
     def close(self) -> None:
-        self.stop()
+        """Close this app's client sessions without stopping the shared server.
+
+        MCP clients may keep using the loopback HTTP server after the desktop
+        window closes. The server adopts its PID file on the next app launch.
+        """
+
         self.connections.close()
+
+    def shutdown(self) -> None:
+        """Explicitly stop the server and close all sessions."""
+
+        self.stop()
+        self.close()
 
     # -- connector registry ---------------------------------------------
 
@@ -450,6 +575,17 @@ class MCPManager:
     def config(self, client: str, transport: str | None = None) -> str:
         return client_config(client, transport or self.transport(), self.port())
 
+    def install_client_config(self, client: str, transport: str = "stdio") -> tuple[bool, str]:
+        """Install a client-managed config using this app's port setting."""
+
+        return install_client_config(client, transport, self.port())
+
+    def connection_prompt(self, client: str) -> str:
+        """Return a paste-ready prompt for connecting and verifying one client."""
+
+        allowed = sorted(MCPService(self.db).allowed_project_ids())
+        return connection_prompt(client, "http", self.port(), allowed[0] if allowed else "")
+
     def configuration_preview(self) -> str:
         if self.transport() == "http":
             port = self.port()
@@ -464,7 +600,7 @@ class MCPManager:
         return (
             "Transport: STDIO (client-managed)\n"
             f"Launch: {' '.join(stdio_command())}\n"
-            "Working directory: any; PYTHONPATH below points at the RepoPilot source.\n\n"
+            "The client launches and owns this process; no desktop app is required.\n\n"
             f"{client_config('claude', 'stdio', self.port())}"
         )
 
@@ -559,5 +695,6 @@ __all__ = [
     "CLIENTS",
     "MCPManager",
     "client_config",
+    "connection_prompt",
     "ConnectionResult",
 ]

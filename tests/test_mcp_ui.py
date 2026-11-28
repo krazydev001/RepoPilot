@@ -8,6 +8,9 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6.QtWidgets")
 
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QDialog
+
 from ui.context import build_context
 from ui.mcp_page import MCPConnectorWorker, MCPPage
 
@@ -93,3 +96,17 @@ def test_connector_worker_reports_action_result(qapp):
     assert captured == [
         ("claude", "test", {"ok": True, "message": "tested claude", "suggestion": ""})
     ]
+
+
+def test_connect_button_prompt_is_copied_and_shown(qapp, tmp_path, monkeypatch):
+    ctx = build_context(tmp_path / "prompt-ui.db")
+    page = MCPPage(ctx)
+    monkeypatch.setattr(QDialog, "exec", lambda self: None)
+    try:
+        page._show_connect_prompt("claude")
+        clipboard = QGuiApplication.clipboard().text()
+        assert "http://127.0.0.1:8765/mcp" in clipboard
+        assert "Report a STATUS line after each step" in clipboard
+    finally:
+        page.deleteLater()
+        ctx.mcp.close()

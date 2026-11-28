@@ -287,3 +287,31 @@ def test_sync_connectors_preserves_working_cli_override(tmp_path, monkeypatch):
         assert config["auto_reconnect"] is True
     finally:
         manager.close()
+
+
+def test_manager_close_keeps_shared_server_but_shutdown_stops_it(tmp_path):
+    """Closing the GUI must not disconnect HTTP clients; explicit stop still does."""
+
+    from repopilot.db import create_database
+    from repopilot.mcp import manager as manager_module
+
+    db_path = tmp_path / "repopilot.db"
+    create_database(db_path)
+    db = Database(db_path)
+    manager = manager_module.MCPManager(db)
+
+    class FakeLifecycle:
+        stopped = False
+
+        def stop(self) -> None:
+            self.stopped = True
+
+    lifecycle = FakeLifecycle()
+    manager.lifecycle = lifecycle  # type: ignore[assignment]
+    try:
+        manager.close()
+        assert lifecycle.stopped is False
+        manager.shutdown()
+        assert lifecycle.stopped is True
+    finally:
+        manager.shutdown()

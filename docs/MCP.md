@@ -88,8 +88,9 @@ port. A PID file, an instance lock and an unexpected-exit watchdog prevent orpha
 and duplicate servers. The listener is loopback-only; it cannot be bound to
 `0.0.0.0` through the app. There is no authentication layer in front of the
 loopback listener, so do not expose it with a tunnel, reverse proxy or
-port-forward. Stop the server or disable MCP when it is not in use. The HTTP
-server lives only while RepoPilot is running.
+port-forward. Stop the server or disable MCP when it is not in use. Closing the
+desktop window leaves the healthy HTTP server running so clients stay connected;
+the next launch adopts it. Use **Stop server** in Settings to end it explicitly.
 
 ## Connector connections and recovery
 
@@ -132,8 +133,15 @@ manual override is preserved across restarts.
 ## Client configuration
 
 The **Supported clients** section has a copy button for every client and both
-transports. The examples below use placeholders; the copy button is preferable
-because it inserts your actual absolute paths.
+transports. Clicking **Connect** on any connector row copies a paste-ready
+prompt to the clipboard and shows it in a dialog. The prompt carries that
+provider's HTTP config and asks the agent to report status after each step.
+Claude Code and Codex also have **Install config**, which merges a STDIO server
+entry into their user config without touching other settings. STDIO is the most
+reliable choice for those clients: the client starts and owns the server
+process, so it works even when the RepoPilot desktop app is closed.
+The examples below use placeholders; the copy button is preferable because it
+inserts your actual absolute paths.
 
 ### Claude Code
 

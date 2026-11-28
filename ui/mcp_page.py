@@ -25,7 +25,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from repopilot.mcp.manager import CLIENTS, client_config
+from repopilot.mcp.manager import (
+    CLIENT_CONFIG_PATHS,
+    CLIENTS,
+    client_config,
+    connection_prompt,
+)
 from repopilot.mcp.service import MCPService
 
 from . import theme
@@ -1072,6 +1077,13 @@ class MCPPage(QWidget):
         docs.clicked.connect(lambda _checked=False, url=client["docs"]: self._open_url(url))
         row_layout.addWidget(stdio)
         row_layout.addWidget(http_button)
+        if client["key"] in CLIENT_CONFIG_PATHS:
+            install = primary_button("Install config")
+            install.setToolTip("Add RepoPilot to this client's user config (STDIO)")
+            install.clicked.connect(
+                lambda _checked=False, key=client["key"]: self._install_config(key)
+            )
+            row_layout.addWidget(install)
         row_layout.addWidget(docs)
         return row
 
@@ -1149,6 +1161,14 @@ class MCPPage(QWidget):
         )
         toast_message(self, f"Copied {client} {transport.upper()} MCP configuration.")
 
+    def _install_config(self, client: str) -> None:
+        try:
+            ok, message = self.ctx.mcp.install_client_config(client, "stdio")
+        except Exception as exc:  # pragma: no cover - defensive UI path
+            ok, message = False, f"Could not install config: {exc}"
+        self._set_result(message, theme.SUCCESS if ok else theme.DANGER)
+        toast_message(self, message)
+
     def _copy_current(self) -> None:
         QGuiApplication.clipboard().setText(
             self.ctx.mcp.config("claude", self.ctx.mcp.transport())
@@ -1186,12 +1206,62 @@ class MCPPage(QWidget):
 
     # -- connector actions ------------------------------------------------
 
+    def _connector_name(self, key: str) -> str:
+        for config in self.ctx.mcp.connector_configs():
+            if str(config.get("key")) == key:
+                return str(config.get("name") or key)
+        return key
+
+    def _show_connect_prompt(self, key: str) -> None:
+        name = self._connector_name(key)
+        maker = getattr(self.ctx.mcp, "connection_prompt", None)
+        prompt = (
+            str(maker(key))
+            if callable(maker)
+            else connection_prompt(key, "http", int(self.ctx.mcp.port()))
+        )
+        QGuiApplication.clipboard().setText(prompt)
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"Connect {name}")
+        dialog.setModal(True)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
+        layout.addWidget(label("Copied to clipboard — paste this in your agent.", "subtitle"))
+        layout.addWidget(
+            muted(
+                "This prompt includes the HTTP config for this provider and asks the agent "
+                "to report status after each verification step.",
+                wrap=True,
+            )
+        )
+        text = QPlainTextEdit(prompt)
+        text.setReadOnly(True)
+        text.setMinimumSize(560, 320)
+        text.setStyleSheet(
+            "font-family: 'Cascadia Code', 'Consolas', monospace; font-size: 8pt;"
+        )
+        layout.addWidget(text, 1)
+
+        buttons = QDialogButtonBox()
+        copy_button = ghost_button("Copy again")
+        copy_button.clicked.connect(lambda: QGuiApplication.clipboard().setText(prompt))
+        buttons.addButton(copy_button, QDialogButtonBox.ButtonRole.ActionRole)
+        buttons.addButton(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.resize(680, 520)
+        dialog.exec()
+
     def _connector_action(self, key: str, action: str) -> None:
         if self._connector_task is not None and self._connector_task.isRunning():
             return
         if not self.ctx.mcp.enabled():
             QMessageBox.information(self, "MCP disabled", "Enable MCP before using connectors.")
             return
+        if action == "connect":
+            self._show_connect_prompt(key)
         self._connector_busy_key = key
         self._refresh_connectors()
         label = {

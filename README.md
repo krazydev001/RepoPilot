@@ -132,11 +132,14 @@ The same action is in Settings → General → Storage → *Create database*.
   STDIO or loopback Streamable HTTP. Nine project tools are available to Claude
   Code, Cursor, Codex, OpenCode and Kilo Code, restricted to projects a human
   authorizes. The HTTP server is started automatically, health-checked with a
-  real MCP handshake and restarted if it exits. All connectors share one
+  real MCP handshake and restarted if it exits; it stays available when the
+  desktop window closes until you use **Stop server**. All connectors share one
   connection/recovery manager with isolated status, bounded retries and real tool
-  discovery. The installed OpenCode CLI is detected automatically — including the
-  OpenCode desktop app's `opencode-cli.exe` — and a valid manual override survives
-  restarts, so no PATH alias is needed. Test execution requires a single-use
+  discovery. Claude Code and Codex can install their STDIO config directly from
+  Settings, so each client launches RepoPilot on demand. The installed OpenCode
+  CLI is detected automatically — including the OpenCode desktop app's
+  `opencode-cli.exe` — and a valid manual override survives restarts, so no PATH
+  alias is needed. Test execution requires a single-use
   approval in Settings → MCP Server; there are no file-writing MCP tools. **Local
   Apps** registers your own MCP clients with per-application bearer tokens (shown
   once, hashed at rest, revocable), loopback-only HTTP, generated Python and C#
@@ -144,7 +147,8 @@ The same action is in Settings → General → Storage → *Create database*.
 - **Settings**: one window with searchable, grouped navigation and a live MCP
   status bar. Categories: AI Providers, Models (cached catalogue and provider
   default), MCP Server (server controls, detected CLI path, tools, authorized
-  projects, test approvals, client configuration and audit log), Git Integration
+  projects, one-click connect prompts copied for every provider, test approvals,
+  client configuration and audit log), Git Integration
   (repository diagnostics), Projects (attach, rename, rescan, remove), Appearance
   (light or dark, six accents, text size, background glow, reduced motion, sidebar
   start state) and General (context budget, review file limit, test timeout,

@@ -8,7 +8,12 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from repopilot.db import Database
-from repopilot.mcp.manager import CLIENTS, client_config
+from repopilot.mcp.manager import (
+    CLIENTS,
+    client_config,
+    connection_prompt,
+    install_client_config,
+)
 from repopilot.mcp.service import (
     MCPAuthorizationError,
     MCPDisabledError,
@@ -182,3 +187,50 @@ def test_client_configs_cover_all_supported_clients_and_transports():
             assert '"enabled"' not in stdio
             assert '"enabled"' not in http
             assert '"oauth": false' in http
+
+
+def test_connection_prompt_includes_http_config_and_status_steps():
+    prompt = connection_prompt("codex", "http", 8765, "project-demo")
+
+    assert "http://127.0.0.1:8765/mcp" in prompt
+    assert "[mcp_servers.repopilot]" in prompt
+    assert 'Use project_id "project-demo".' in prompt
+    assert "Report a STATUS line after each step" in prompt
+    assert "HANDSHAKE" in prompt and "DISCOVERY" in prompt and "TOOL CALL" in prompt
+
+
+def test_install_client_config_merges_claude_json(tmp_path):
+    target = tmp_path / ".claude.json"
+    target.write_text(
+        json.dumps({"theme": "dark", "mcpServers": {"other": {"type": "http"}}}),
+        encoding="utf-8",
+    )
+
+    ok, message = install_client_config("claude", "stdio", 8765, target)
+
+    assert ok, message
+    document = json.loads(target.read_text(encoding="utf-8"))
+    assert document["theme"] == "dark"
+    assert document["mcpServers"]["other"] == {"type": "http"}
+    server = document["mcpServers"]["repopilot"]
+    assert server["type"] == "stdio"
+    assert server["env"]["PYTHONUNBUFFERED"] == "1"
+
+
+def test_install_client_config_replaces_only_codex_repopilot_table(tmp_path):
+    target = tmp_path / "config.toml"
+    target.write_text(
+        'model = "gpt-5"\n\n[mcp_servers.other]\nurl = "http://127.0.0.1:9999/mcp"\n',
+        encoding="utf-8",
+    )
+
+    ok, message = install_client_config("codex", "stdio", 8765, target)
+
+    assert ok, message
+    text = target.read_text(encoding="utf-8")
+    assert 'model = "gpt-5"' in text
+    assert "[mcp_servers.other]" in text
+    assert "[mcp_servers.repopilot]" in text
+    parsed = tomllib.loads(text)
+    assert parsed["mcp_servers"]["other"]["url"] == "http://127.0.0.1:9999/mcp"
+    assert parsed["mcp_servers"]["repopilot"]["env"]["PYTHONUNBUFFERED"] == "1"
