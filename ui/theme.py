@@ -12,18 +12,18 @@ from __future__ import annotations
 from PySide6.QtGui import QColor, QFont, QIcon, QPalette
 from PySide6.QtWidgets import QApplication
 
-BACKGROUND = "#0A0C0F"
-SIDEBAR = "#0E1116"
-SURFACE = "#14181E"
-SURFACE_RAISED = "#1A1F26"
-COMPOSER = "#171B21"
-CODE = "#0D1014"
-BORDER = "#232932"
-BORDER_STRONG = "#303743"
-TEXT = "#EDF0F4"
-MUTED = "#9AA3AF"
-FAINT = "#6B7480"
-ACCENT = "#8B7CFF"
+BACKGROUND = "#0A0A0C"
+SIDEBAR = "#0B0B0F"
+SURFACE = "#141418"
+SURFACE_RAISED = "#1A1A20"
+COMPOSER = "#121216"
+CODE = "#0D0D11"
+BORDER = "#232329"
+BORDER_STRONG = "#303038"
+TEXT = "#F2F2F5"
+MUTED = "#ACACB6"
+FAINT = "#7C7C86"
+ACCENT = "#8B5CF6"
 ACCENT_ALT = "#10A37F"
 DANGER = "#FF7A85"
 SUCCESS = "#5BD6A2"
@@ -66,9 +66,9 @@ QMainWindow, QDialog { background-color: {BACKGROUND}; }
 QWidget#Root { background-color: {BACKGROUND}; }
 QWidget#Sidebar {
     background-color: {SIDEBAR};
-    border-right: 1px solid #1B2028;
+    border-right: 1px solid #1A1A20;
 }
-QWidget#ChatHeader { background-color: {BACKGROUND}; border-bottom: 1px solid #191E25; }
+QWidget#ChatHeader { background-color: transparent; border-bottom: 1px solid #17171C; }
 QWidget#PageHeader { background-color: {BACKGROUND}; }
 QFrame#Surface, QFrame#Card {
     background-color: {SURFACE};
@@ -82,13 +82,29 @@ QFrame#MessageBubble {
 }
 QFrame#ComposerShell {
     background-color: {COMPOSER};
-    border: 1px solid #2A313B;
-    border-radius: 20px;
+    border: none;
+    border-radius: 14px;
 }
-QFrame#ComposerShell[focused="true"] {
-    background-color: #1A1F26;
-    border: 1px solid __ACCENT__;
+QFrame#ComposerShell[focused="true"] { background-color: #15151A; }
+QPushButton#NewChatButton {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 #7C4DFF, stop:0.55 #8B5CF6, stop:1 #A78BFA);
+    border: 1px solid #9B7BFF;
+    border-radius: 8px;
+    color: #FFFFFF;
+    font-weight: 600;
 }
+QPushButton#NewChatButton:hover {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 #8B5CF6, stop:1 #B79CFF);
+    border-color: #B79CFF;
+}
+QPushButton#NewChatButton:pressed {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 #6D3FE8, stop:1 #9A78F5);
+}
+QLabel#WelcomeTitle { color: #FFFFFF; font-size: 30pt; font-weight: 700; letter-spacing: -1.2px; }
+QLabel#WelcomeSubtitle { color: {MUTED}; font-size: 12pt; }
 QFrame#Divider { background-color: {BORDER}; max-height: 1px; min-height: 1px; border: none; }
 QFrame#SoftDivider { background-color: #1A1F26; max-height: 1px; min-height: 1px; border: none; }
 
@@ -128,13 +144,13 @@ QPushButton[variant="icon"] {
 }
 QPushButton[variant="icon"]:hover { background-color: #1C2128; border-color: #272E37; }
 QPushButton[variant="send"] {
-    background-color: __ACCENT__;
-    border: none;
+    background-color: #17171D;
+    border: 1px solid #33333C;
     border-radius: 16px;
     padding: 0;
 }
-QPushButton[variant="send"]:hover { background-color: __ACCENT_HOVER__; }
-QPushButton[variant="send"]:disabled { background-color: #2A3038; }
+QPushButton[variant="send"]:hover { background-color: #22222A; border-color: #4A4A57; }
+QPushButton[variant="send"]:disabled { background-color: #131317; border-color: #26262E; }
 QPushButton[variant="stop"] {
     background-color: {TEXT};
     border: none;
@@ -155,13 +171,20 @@ QPushButton[variant="nav"]:hover { background-color: #171C22; color: {TEXT}; }
 QPushButton[variant="nav"]:checked { background-color: #1B2028; border-color: #272E38; color: {TEXT}; }
 QPushButton[variant="suggestion"] {
     background-color: transparent;
-    border: 1px solid #252B34;
-    border-radius: 14px;
-    padding: 9px 16px;
-    color: #CFD5DD;
+    border: none;
+    border-radius: 9px;
+    padding: 9px 14px;
+    color: #D9D9E2;
     text-align: left;
+    font-size: 10pt;
 }
-QPushButton[variant="suggestion"]:hover { background-color: #141920; border-color: #36404C; color: {TEXT}; }
+QPushButton[variant="suggestion"]:hover { background-color: #15151C; color: #FFFFFF; }
+QPushButton[variant="suggestion"]:focus { background-color: #15151C; }
+QPushButton[variant="suggestion"][featured="true"] {
+    background-color: #17122A;
+    color: #FFFFFF;
+}
+QPushButton[variant="suggestion"][featured="true"]:hover { background-color: #1D1733; }
 
 QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {
     background-color: #11151A;
@@ -236,6 +259,7 @@ QListWidget#SettingsNav::item {
 }
 QListWidget#SettingsNav::item:hover { background-color: #151A20; color: {TEXT}; }
 QListWidget#SettingsNav::item:selected { background-color: #1B2028; color: {TEXT}; }
+QListWidget#SettingsNav:focus { border: none; outline: none; }
 QListWidget::item:selected, QListWidget::item:selected:!active { background-color: #1E242C; color: {TEXT}; }
 QTreeWidget::item { padding: 5px 3px; border-radius: 6px; }
 QTreeWidget::item:hover { background-color: #161B21; }
@@ -324,9 +348,10 @@ QPushButton#ModeButton[mode="research"]:checked {
     background-color: __RESEARCH_SOFT__;
 }
 QPushButton#ModeButton[mode="manual"]:checked {
-    border-color: __ACCENT__;
-    color: __ACCENT__;
-    background-color: __MANUAL_SOFT__;
+    border: 1px solid #A78BFA;
+    color: #FFFFFF;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 #6D4AFF, stop:1 #9B7BFF);
 }
 QPushButton#ModeButton[mode="autonomous"]:checked {
     border-color: __AUTONOMOUS__;

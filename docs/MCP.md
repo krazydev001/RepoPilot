@@ -71,6 +71,13 @@ The endpoint is:
 http://127.0.0.1:8765/mcp
 ```
 
+Add --json-response to the server command if your client prefers plain JSON
+responses over SSE streaming:
+
+`
+python -m repopilot.mcp.server --transport streamable-http --json-response
+`
+
 RepoPilot starts this listener on startup and before any HTTP connection test.
 Startup checks that the port is free, then waits for a successful MCP handshake
 and `tools/list` response before reporting readiness — a plain TCP accept is not
@@ -382,3 +389,37 @@ The RepoPilot protocol implementation is tested directly with the official MCP
 SDK client on both transports. The configuration formats above were checked
 against each client's documentation; the client applications themselves are not
 bundled with RepoPilot, so install and launch them separately.
+
+## Local Apps (your own MCP clients)
+
+RepoPilot is not limited to third-party coding clients. **Settings → MCP Server →
+Local Apps** registers any local application that can act as an MCP client, with
+no hardcoded integration and no public internet exposure.
+
+1. Press **Add local app**, give it a name and choose **Streamable HTTP**
+   (loopback) or **STDIO** (your application launches the RepoPilot server).
+2. RepoPilot generates a 43-character token, displays it **once** together with a
+   copyable JSON configuration and Python and C# client snippets, and stores only
+   its SHA-256 digest.
+3. Paste the configuration into your application. HTTP requests must send
+   `Authorization: Bearer <token>`; the listener is bound to `127.0.0.1`.
+4. **New token** rotates the credential (the previous one stops working at once);
+   **Remove** revokes access immediately; the **Enabled** switch suspends an
+   application without deleting it.
+5. **Require a token for HTTP MCP clients** is enabled automatically when the
+   first local application is added. Requests without a valid token receive
+   `401 Unauthorized`; unauthenticated HTTP is never exposed by default.
+
+A registered application does **not** receive unrestricted capability:
+
+- Tools only accept projects a human checked under **Authorized projects**.
+- There is no arbitrary path access; reads are limited to indexed files and
+  blocked for secret-looking paths.
+- Test execution still requires a single-use approval in RepoPilot.
+- Disabling MCP, disabling the application, rotating its token or removing it
+  takes effect immediately.
+
+Connection status (`Waiting` until first authenticated request, then `Connected`
+with a last-seen timestamp), refusal details in `mcp-manager.log` and the tool
+audit log are the troubleshooting trail. Every rejected HTTP request is refused
+before any MCP session is created.

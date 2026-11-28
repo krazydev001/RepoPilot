@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import argparse
 import inspect
+import logging
 import re
+import signal
 import sys
 import time
 from typing import Any
@@ -426,6 +428,11 @@ def main(argv: list[str] | None = None) -> int:
         help=f"Loopback host for Streamable HTTP (default: {MCP_HOST})",
     )
     parser.add_argument("--port", type=int, default=0, help="Port for Streamable HTTP")
+    parser.add_argument(
+        "--json-response",
+        action="store_true",
+        help="Use JSON responses instead of SSE for Streamable HTTP (some clients prefer this).",
+    )
     args = parser.parse_args(argv)
 
     if not loopback_host(args.host):
@@ -447,24 +454,74 @@ def main(argv: list[str] | None = None) -> int:
         print("RepoPilot MCP: port must be between 1024 and 65535.", file=sys.stderr)
         return 2
 
+    # Ensure all logging goes to stderr, never stdout. In stdio mode, stdout is
+    # exclusively for JSON-RPC frames; any log line on stdout corrupts the
+    # protocol.
+    for handler in list(logging.root.handlers):
+        logging.root.removeHandler(handler)
+    stderr_handler = logging.StreamHandler(sys.stderr)
+    stderr_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    logging.root.addHandler(stderr_handler)
+    logging.root.setLevel(logging.WARNING)
+    # Also configure the MCP SDK's logger
+    logging.getLogger("mcp").setLevel(logging.WARNING)
+    logging.getLogger("mcp.server").setLevel(logging.WARNING)
+
     server = build_server(db)
     if args.transport == "stdio":
         # stdio must keep stdout exclusively for JSON-RPC frames. All diagnostics
         # go to stderr, which clients may surface in their MCP logs.
-        print("RepoPilot MCP stdio server ready.", file=sys.stderr)
+        print("RepoPilot MCP stdio server ready.", file=sys.stderr, flush=True)
+
+        # Handle clean shutdown on SIGTERM/SIGINT
+        def _signal_handler(signum, frame):
+            print("RepoPilot MCP: shutting down.", file=sys.stderr, flush=True)
+            raise SystemExit(0)
+
+        try:
+            signal.signal(signal.SIGTERM, _signal_handler)
+            signal.signal(signal.SIGINT, _signal_handler)
+        except (OSError, ValueError):
+            pass  # Windows may not support all signals
+
         server.run("stdio")
     else:
+        from .local_apps import LocalAppAuthMiddleware, LocalAppStore
+
+        store = LocalAppStore(db)
+        # Local application tokens apply only once an application exists and the
+        # requirement is enabled, so a fresh install keeps working unchanged.
+        guarded = store.require_token() and bool(store.enabled_http_apps())
         print(
             f"RepoPilot MCP Streamable HTTP listening on "
-            f"http://{args.host}:{port}{MCP_ENDPOINT}",
+            f"http://{args.host}:{port}{MCP_ENDPOINT}"
+            + (" · local app token required" if guarded else ""),
             file=sys.stderr,
+            flush=True,
         )
-        server.run(
-            "streamable-http",
-            host=args.host,
-            port=port,
-            streamable_http_path=MCP_ENDPOINT,
-        )
+        if guarded:
+            import uvicorn
+
+            asgi = server.streamable_http_app(
+                streamable_http_path=MCP_ENDPOINT,
+                json_response=bool(args.json_response),
+                host=args.host,
+            )
+            uvicorn.run(
+                LocalAppAuthMiddleware(asgi, store),
+                host=args.host,
+                port=port,
+                log_level="warning",
+            )
+        else:
+            run_kwargs = {
+                "host": args.host,
+                "port": port,
+                "streamable_http_path": MCP_ENDPOINT,
+            }
+            if args.json_response:
+                run_kwargs["json_response"] = True
+            server.run("streamable-http", **run_kwargs)
     return 0
 
 

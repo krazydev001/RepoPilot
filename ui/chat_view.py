@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from PySide6.QtCore import QTimer, Qt, Signal
+from PySide6.QtCore import QSize, QTimer, Qt, Signal
 from PySide6.QtGui import QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QApplication,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 
 from . import motion, theme
 from .markdown import render_markdown
+from .icons import icon
 from .widgets import icon_button, muted, suggestion_button
 
 
@@ -422,47 +423,60 @@ class WelcomeView(QWidget):
         ("bugs", "Find bugs in my code", "search"),
         ("explain", "Explain my codebase", "file-text"),
         ("tests", "Run project tests", "flask"),
-        ("feature", "Help me build a feature", "sparkles"),
+        ("feature", "Help me build a feature", "plus"),
     ]
+
+    SUGGESTION_ICON_COLORS = {
+        "review": "#C4B5FD",
+        "bugs": "#93C5FD",
+        "explain": "#6EE7B7",
+        "tests": "#C4B5FD",
+        "feature": "#F0ABFC",
+    }
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setMaximumWidth(600)
+        self.setMaximumWidth(620)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 52, 24, 24)
-        layout.setSpacing(10)
+        layout.setContentsMargins(24, 10, 24, 24)
+        layout.setSpacing(0)
 
+        title_row = QHBoxLayout()
+        title_row.setSpacing(2)
+        title_row.addStretch(1)
         title = QLabel("RepoPilot")
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        title.setStyleSheet(
-            "font-size: 27pt; font-weight: 700; letter-spacing: -0.8px; color: #F5F5F5;"
-        )
-        layout.addWidget(title)
+        title.setObjectName("WelcomeTitle")
+        title.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        title_row.addWidget(title)
+        title_row.addStretch(1)
+        layout.addLayout(title_row)
 
+        layout.addSpacing(6)
         subtitle = QLabel("Your AI-powered development workspace.")
+        subtitle.setObjectName("WelcomeSubtitle")
         subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        subtitle.setStyleSheet(f"font-size: 11pt; color: {theme.MUTED};")
+        subtitle.setStyleSheet(f"font-size: 11pt; color: {theme.MUTED}; background: transparent;")
         layout.addWidget(subtitle)
         layout.addSpacing(26)
 
-        for key, text, icon_name in self.SUGGESTIONS:
+        for index, (key, text, icon_name) in enumerate(self.SUGGESTIONS):
             button = suggestion_button(text, icon_name)
-            button.setMinimumHeight(42)
+            button.setIcon(icon(icon_name, self.SUGGESTION_ICON_COLORS.get(key, theme.MUTED), 16))
+            button.setIconSize(QSize(16, 16))
+            button.setFixedHeight(38)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
+            if index == 0:
+                button.setProperty("featured", True)
             button.clicked.connect(lambda _=False, k=key: self.suggestion_requested.emit(k))
             row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
             row.addStretch(1)
-            row.addWidget(button, 1)
+            row.addWidget(button, 0)
             row.addStretch(1)
-            button.setMinimumWidth(300)
-            button.setMaximumWidth(390)
+            button.setFixedWidth(430)
             layout.addLayout(row)
-
-        note = QLabel("Local-first · Files stay on this PC · Keys in Windows Credential Manager")
-        note.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        note.setStyleSheet("font-size: 8pt; color: #5C5C64;")
-        layout.addSpacing(18)
-        layout.addWidget(note)
+            layout.addSpacing(6)
+        layout.addStretch(1)
 
 
 class ChatView(QScrollArea):
@@ -479,7 +493,11 @@ class ChatView(QScrollArea):
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self.viewport().setAutoFillBackground(False)
         self._container = QWidget()
+        self._container.setObjectName("ChatCanvas")
+        self._container.setStyleSheet("QWidget#ChatCanvas { background: transparent; }")
         self._layout = QVBoxLayout(self._container)
         self._layout.setContentsMargins(28, 20, 28, 20)
         self._layout.setSpacing(18)

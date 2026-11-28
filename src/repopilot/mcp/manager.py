@@ -30,6 +30,7 @@ from .connections import (
     _extract_result,
 )
 from .lifecycle import MCPServerLifecycle, endpoint_url
+from .local_apps import LocalAppStore
 from .logging_utils import log_event
 from .service import MCPService, TOOL_DEFINITIONS, redact_text
 
@@ -94,6 +95,7 @@ def _environment(data_dir: Path | None = None) -> dict[str, str]:
         "PYTHONPATH": str(ROOT / "src"),
         "REPOPILOT_DATA_DIR": str(data_dir or DATA_DIR),
         "PYTHONUTF8": "1",
+        "PYTHONUNBUFFERED": "1",
     }
 
 
@@ -207,6 +209,7 @@ class MCPManager:
         self.connections = MCPConnectionManager(
             db, log_path=db.path.parent / "mcp-manager.log"
         )
+        self.local_apps = LocalAppStore(db)
         self._sync_connectors()
 
     # -- persisted settings ---------------------------------------------

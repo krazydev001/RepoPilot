@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QTimer, Qt, Signal
+from PySide6.QtCore import QPointF, QTimer, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QRadialGradient
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -34,7 +35,7 @@ from .composer import Composer
 from .context import AppContext
 from .icons import icon
 from .models import cached_models, discover_models
-from .widgets import icon_button, muted, toast_message
+from .widgets import muted, toast_message
 from .workers import AsyncTask
 
 
@@ -68,6 +69,7 @@ class ChatPage(QWidget):
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.ctx = ctx
+        self._glow = str(ctx.setting("background_glow", "true")).strip().lower() != "false"
         self.conversation_id: str | None = None
         self.project_id = ""
         self._worker: ChatWorker | None = None
@@ -90,28 +92,33 @@ class ChatPage(QWidget):
         header = QWidget()
         header.setObjectName("ChatHeader")
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(24, 10, 18, 10)
-        header_layout.setSpacing(8)
+        header_layout.setContentsMargins(28, 16, 22, 14)
+        header_layout.setSpacing(10)
 
         title_column = QVBoxLayout()
-        title_column.setSpacing(1)
-        self.title_label = QPushButton("New chat")
+        title_column.setSpacing(2)
+        self.title_label = QPushButton("New Chat")
         self.title_label.setFlat(True)
         self.title_label.setCursor(Qt.CursorShape.ArrowCursor)
         self.title_label.setStyleSheet(
             "QPushButton { background: transparent; border: none; padding: 0;"
-            " text-align: left; font-size: 12pt; font-weight: 600; }"
+            " text-align: left; font-size: 13pt; font-weight: 600; color: #F4F4F7; }"
         )
         self.title_label.setEnabled(True)
         self.title_label.clicked.connect(self._open_conversation_menu)
         title_column.addWidget(self.title_label)
         self.meta_label = muted("Review proposed changes", wrap=False)
-        self.meta_label.setStyleSheet("font-size: 8pt; color: #6B7480;")
+        self.meta_label.setStyleSheet("font-size: 9pt; color: #8A8A94;")
         title_column.addWidget(self.meta_label)
         header_layout.addLayout(title_column, 1)
 
         self.project_button = QPushButton("No project")
         self.project_button.setProperty("variant", "ghost")
+        self.project_button.setStyleSheet(
+            "QPushButton { background: transparent; border: none; padding: 6px 8px;"
+            " color: #9A9AA5; font-size: 9pt; }"
+            "QPushButton:hover { color: #F2F2F5; }"
+        )
         self.project_button.setIcon(icon("folder", theme.MUTED, 15))
         self.project_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.project_button.setMaximumWidth(240)
@@ -121,16 +128,17 @@ class ChatPage(QWidget):
 
         self.model_button = QPushButton("No provider")
         self.model_button.setProperty("variant", "ghost")
-        self.model_button.setIcon(icon("sparkles", theme.MUTED, 15))
+        self.model_button.setStyleSheet(
+            "QPushButton { background: transparent; border: none; padding: 6px 8px;"
+            " color: #B9A9F5; font-size: 9pt; }"
+            "QPushButton:hover { color: #EDE9FE; }"
+        )
+        self.model_button.setIcon(icon("layers", "#C4B5FD", 15))
         self.model_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.model_button.setMaximumWidth(330)
         self.model_button.setToolTip("Active provider and model")
         self.model_button.clicked.connect(self._open_model_menu)
         header_layout.addWidget(self.model_button)
-
-        self.more_button = icon_button("more", "Conversation options")
-        self.more_button.clicked.connect(self._open_more_menu)
-        header_layout.addWidget(self.more_button)
 
         layout.addWidget(header)
 
@@ -143,13 +151,15 @@ class ChatPage(QWidget):
         layout.addWidget(self.transcript, 1)
 
         composer_holder = QWidget()
+        composer_holder.setObjectName("ComposerHolder")
+        composer_holder.setStyleSheet("QWidget#ComposerHolder { background: transparent; }")
         composer_holder.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         holder_layout = QHBoxLayout(composer_holder)
-        holder_layout.setContentsMargins(24, 4, 24, 16)
+        holder_layout.setContentsMargins(32, 4, 32, 58)
         holder_layout.setSpacing(0)
         holder_layout.addStretch(1)
         self.composer = Composer(self)
-        self.composer.setMaximumWidth(880)
+        self.composer.setMaximumWidth(720)
         self.composer.setMinimumWidth(320)
         self.composer.send_requested.connect(self.send)
         self.composer.stop_requested.connect(self.stop)
@@ -167,6 +177,36 @@ class ChatPage(QWidget):
         self.refresh_projects()
         self.apply_mode(self.ctx.task_mode(), announce=False)
         self._emit_activity("ready", "Ready")
+
+    # -- backdrop ---------------------------------------------------------
+
+    def paintEvent(self, event) -> None:  # noqa: ANN001 - Qt event
+        """Near-black canvas with an optional soft violet glow."""
+
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(theme.BACKGROUND))
+        if self._glow:
+            glow = QRadialGradient(
+                QPointF(self.width() * 0.62, -60), max(self.width(), 900) * 0.9
+            )
+            glow.setColorAt(0.0, QColor(124, 92, 246, 30))
+            glow.setColorAt(0.55, QColor(124, 92, 246, 8))
+            glow.setColorAt(1.0, QColor(10, 10, 12, 0))
+            painter.fillRect(self.rect(), glow)
+            hero = QRadialGradient(
+                QPointF(self.width() * 0.5, self.height() * 0.34),
+                max(320, self.width() * 0.34),
+            )
+            hero.setColorAt(0.0, QColor(109, 74, 255, 22))
+            hero.setColorAt(1.0, QColor(10, 10, 12, 0))
+            painter.fillRect(self.rect(), hero)
+        painter.end()
+
+    def refresh_appearance(self) -> None:
+        """Re-read appearance settings that are painted rather than styled."""
+
+        self._glow = str(self.ctx.setting("background_glow", "true")).strip().lower() != "false"
+        self.update()
 
     # -- data loading ----------------------------------------------------
 
@@ -276,7 +316,7 @@ class ChatPage(QWidget):
         conversation = (
             self.ctx.db.get_conversation(self.conversation_id) if self.conversation_id else None
         )
-        self.title_label.setText(_clamp(str((conversation or {}).get("title") or "New chat"), 60))
+        self.title_label.setText(_clamp(str((conversation or {}).get("title") or "New Chat"), 60))
         mode = self.ctx.task_mode()
         self.meta_label.setText(
             f"{MODE_LABELS.get(mode, MODE_LABELS[DEFAULT_MODE])} · {MODE_SHORT.get(mode, MODE_SHORT[DEFAULT_MODE])}"
@@ -308,22 +348,6 @@ class ChatPage(QWidget):
             self.rename_requested.emit()
         elif chosen is delete_action:
             self.delete_requested.emit()
-
-    def _open_more_menu(self) -> None:
-        menu = QMenu(self)
-        rename_action = menu.addAction("Rename conversation")
-        delete_action = menu.addAction("Delete conversation")
-        rename_action.setEnabled(bool(self.conversation_id))
-        delete_action.setEnabled(bool(self.conversation_id))
-        menu.addSeparator()
-        providers_action = menu.addAction("AI providers…")
-        chosen = menu.exec(self.more_button.mapToGlobal(self.more_button.rect().bottomLeft()))
-        if chosen is rename_action:
-            self.rename_requested.emit()
-        elif chosen is delete_action:
-            self.delete_requested.emit()
-        elif chosen is providers_action:
-            self.settings_requested.emit("providers")
 
     def _open_model_menu(self) -> None:
         menu = QMenu(self)

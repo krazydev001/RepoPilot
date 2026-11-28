@@ -11,10 +11,14 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPlainTextEdit,
     QSpinBox,
@@ -115,6 +119,7 @@ class MCPPage(QWidget):
         self._connector_buttons: dict[str, dict[str, object]] = {}
         self._busy = False
         self._approval_signature: tuple[str, ...] | None = None
+        self._local_signature: tuple[Any, ...] | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 24)
@@ -328,6 +333,50 @@ class MCPPage(QWidget):
         approvals_layout.addLayout(self.approvals_box)
         layout.addWidget(approvals_card)
 
+        # -- local apps ----------------------------------------------------
+        local_card = card()
+        local_layout = QVBoxLayout(local_card)
+        local_layout.setContentsMargins(18, 16, 18, 16)
+        local_layout.setSpacing(8)
+        local_head = QHBoxLayout()
+        local_head.addWidget(section("Local Apps"))
+        local_head.addStretch(1)
+        self.local_badge = badge("0 applications")
+        local_head.addWidget(self.local_badge)
+        self.add_local_button = primary_button("Add local app")
+        self.add_local_button.clicked.connect(self._add_local_app)
+        local_head.addWidget(self.add_local_button)
+        local_layout.addLayout(local_head)
+        local_layout.addWidget(
+            muted(
+                "Connect your own local AI application to RepoPilot's MCP tools. HTTP "
+                "endpoints bind to 127.0.0.1 only; each application gets its own bearer "
+                "token, shown once and revocable here. Applications still only reach "
+                "projects you authorized above, and running tests always needs your approval.",
+                wrap=True,
+            )
+        )
+        self.require_token_box = QCheckBox("Require a token for HTTP MCP clients")
+        self.require_token_box.toggled.connect(self._require_token_toggled)
+        local_layout.addWidget(self.require_token_box)
+        self.local_apps_box = QVBoxLayout()
+        self.local_apps_box.setSpacing(6)
+        local_layout.addLayout(self.local_apps_box)
+        self.local_empty_label = muted(
+            "No local applications yet. Add one to generate a copyable client configuration.",
+            wrap=True,
+        )
+        self.local_apps_box.addWidget(self.local_empty_label)
+        local_layout.addWidget(
+            muted(
+                "Troubleshooting: confirm the MCP server is enabled over Streamable HTTP, "
+                "the application uses the exact URL and token, and its connection log below "
+                "shows the refused request. Remove the application to revoke access immediately.",
+                wrap=True,
+            )
+        )
+        layout.addWidget(local_card)
+
         # -- clients ------------------------------------------------------
         clients_card = card()
         clients_layout = QVBoxLayout(clients_card)
@@ -442,8 +491,229 @@ class MCPPage(QWidget):
         self._refresh_approvals()
         self._refresh_logs()
         self._refresh_clients()
+        self._refresh_local_apps()
 
-    # -- data -------------------------------------------------------------
+    # -- local apps -------------------------------------------------------
+
+    def _refresh_local_apps(self) -> None:
+        store = self.ctx.mcp.local_apps
+        apps = store.list()
+        signature = (
+            store.require_token(),
+            tuple(
+                (
+                    app["id"],
+                    app["name"],
+                    app["transport"],
+                    app["port"],
+                    app["enabled"],
+                    app["status"],
+                    app["last_seen"],
+                    app["token_hint"],
+                )
+                for app in apps
+            ),
+        )
+        if signature == self._local_signature:
+            return
+        self._local_signature = signature
+        while self.local_apps_box.count():
+            item = self.local_apps_box.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self.local_badge.setText(
+            f"{len(apps)} application" + ("" if len(apps) == 1 else "s")
+        )
+        self.require_token_box.blockSignals(True)
+        self.require_token_box.setChecked(store.require_token())
+        self.require_token_box.blockSignals(False)
+        if not apps:
+            self.local_apps_box.addWidget(
+                muted(
+                    "No local applications yet. Add one to generate a copyable client "
+                    "configuration.",
+                    wrap=True,
+                )
+            )
+            return
+        for app in apps:
+            self.local_apps_box.addWidget(self._local_app_row(app))
+
+    def _local_app_row(self, app: dict[str, Any]) -> QWidget:
+        row = QWidget()
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 2, 0, 2)
+        layout.setSpacing(9)
+        color = {
+            "connected": theme.SUCCESS,
+            "waiting": theme.WARNING,
+            "disabled": theme.FAINT,
+        }.get(str(app.get("status")), theme.MUTED)
+        layout.addWidget(dot(color, 8))
+        info = QVBoxLayout()
+        info.setSpacing(1)
+        info.addWidget(label(str(app.get("name")), "subtitle"))
+        transport = "Streamable HTTP" if app.get("transport") == "http" else "STDIO"
+        address = (
+            f"127.0.0.1:{app.get('port')}" if app.get("transport") == "http" else "client-launched"
+        )
+        seen = str(app.get("last_seen") or "").replace("T", " ").replace("+00:00", "")
+        detail = f"{transport} · {address} · token ••••{app.get('token_hint', '')}"
+        if seen:
+            detail += f" · last seen {seen}"
+        info.addWidget(muted(detail, wrap=False))
+        layout.addLayout(info, 1)
+
+        enabled = QCheckBox("Enabled")
+        enabled.setChecked(bool(app.get("enabled")))
+        enabled.toggled.connect(
+            lambda checked, app_id=str(app.get("id")): self._local_app_enabled(app_id, checked)
+        )
+        layout.addWidget(enabled)
+
+        config_button = ghost_button("Config")
+        config_button.setToolTip("Copy the MCP client configuration for this application")
+        config_button.clicked.connect(
+            lambda _=False, value=dict(app): self._show_local_config(value)
+        )
+        layout.addWidget(config_button)
+
+        token_button = ghost_button("New token")
+        token_button.setToolTip("Issue a new token; the previous one stops working")
+        token_button.clicked.connect(
+            lambda _=False, app_id=str(app.get("id")): self._rotate_local_token(app_id)
+        )
+        layout.addWidget(token_button)
+
+        remove_button = danger_button("Remove")
+        remove_button.clicked.connect(
+            lambda _=False, app_id=str(app.get("id")): self._remove_local_app(app_id)
+        )
+        layout.addWidget(remove_button)
+        return row
+
+    def _add_local_app(self) -> None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Add local application")
+        form = QFormLayout(dialog)
+        form.setContentsMargins(18, 16, 18, 12)
+        name_edit = QLineEdit()
+        name_edit.setPlaceholderText("My local AI agent")
+        form.addRow("Application name", name_edit)
+        transport_combo = QComboBox()
+        transport_combo.addItem("Streamable HTTP · loopback", "http")
+        transport_combo.addItem("STDIO · application launches the server", "stdio")
+        form.addRow("Transport", transport_combo)
+        port_spin = QSpinBox()
+        port_spin.setRange(1024, 65535)
+        port_spin.setValue(self.ctx.mcp.port())
+        form.addRow("Port", port_spin)
+        form.addRow(
+            muted(
+                "The token is generated once and cannot be shown again. "
+                "HTTP stays on 127.0.0.1.",
+                wrap=True,
+            )
+        )
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            app, token = self.ctx.mcp.local_apps.add(
+                name_edit.text(), transport_combo.currentData(), port_spin.value()
+            )
+        except ValueError as exc:
+            toast_message(self, str(exc))
+            return
+        # Adding the first application switches HTTP to token-protected mode;
+        # an already-running listener must be restarted to pick that up.
+        if self.ctx.mcp.is_running() and self.ctx.mcp.transport() == "http":
+            ok, message = self.ctx.mcp.ensure_running("local app added")
+            if not ok:
+                toast_message(self, f"Restart the MCP server: {message}")
+        self._refresh_local_apps()
+        self._show_local_config(app, token)
+
+    def _require_token_toggled(self, checked: bool) -> None:
+        self.ctx.mcp.local_apps.set_require_token(bool(checked))
+        restart = self.ctx.mcp.is_running() and self.ctx.mcp.transport() == "http"
+        if restart:
+            ok, message = self.ctx.mcp.ensure_running("local app token requirement changed")
+            if not ok:
+                toast_message(self, message)
+        self._refresh_local_apps()
+
+    def _local_app_enabled(self, app_id: str, enabled: bool) -> None:
+        self.ctx.mcp.local_apps.set_enabled(app_id, bool(enabled))
+        self._refresh_local_apps()
+
+    def _remove_local_app(self, app_id: str) -> None:
+        answer = QMessageBox.question(
+            self,
+            "Remove local application",
+            "Remove this application? Its token stops working immediately.",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.ctx.mcp.local_apps.remove(app_id)
+        self._refresh_local_apps()
+
+    def _rotate_local_token(self, app_id: str) -> None:
+        answer = QMessageBox.question(
+            self,
+            "Issue a new token",
+            "The current token stops working immediately. Continue?",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            app, token = self.ctx.mcp.local_apps.rotate_token(app_id)
+        except KeyError:
+            toast_message(self, "That application no longer exists.")
+            self._refresh_local_apps()
+            return
+        self._refresh_local_apps()
+        self._show_local_config(app, token)
+
+    def _show_local_config(self, app: dict[str, Any], token: str = "") -> None:
+        store = self.ctx.mcp.local_apps
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"Connection configuration · {app.get('name')}")
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(18, 16, 18, 12)
+        layout.setSpacing(8)
+        layout.addWidget(
+            muted(
+                "A new token is shown only in this dialog. Paste it into your application's "
+                "secret storage, never into source control."
+                if token
+                else "Existing tokens are never displayed. Issue a new token to get a full "
+                "configuration with credentials.",
+                wrap=True,
+            )
+        )
+        text = store.config_text(app, token) + "\n\n" + store.connection_examples(app, token)
+        view = QPlainTextEdit(text)
+        view.setReadOnly(True)
+        view.setMinimumSize(680, 420)
+        view.setStyleSheet("font-family: 'Cascadia Code', 'Consolas', monospace; font-size: 9pt;")
+        layout.addWidget(view)
+        buttons = QHBoxLayout()
+        copy_button = ghost_button("Copy configuration")
+        copy_button.clicked.connect(lambda: QGuiApplication.clipboard().setText(text))
+        buttons.addWidget(copy_button)
+        buttons.addStretch(1)
+        close_button = ghost_button("Close")
+        close_button.clicked.connect(dialog.accept)
+        buttons.addWidget(close_button)
+        layout.addLayout(buttons)
+        dialog.exec()
 
     def reload(self) -> None:
         service = MCPService(self.ctx.db)
@@ -460,6 +730,7 @@ class MCPPage(QWidget):
         self._refresh_logs()
         self._refresh_config()
         self._refresh_clients()
+        self._refresh_local_apps()
 
     def _refresh_status(self) -> None:
         status = self.ctx.mcp.status()

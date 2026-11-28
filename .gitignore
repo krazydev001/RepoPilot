@@ -35,3 +35,6 @@ Thumbs.db
 
 # Local UI check artifacts
 artifacts/
+
+# Local UI check harness and renders
+ui-check/

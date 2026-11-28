@@ -13,14 +13,13 @@ from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QLabel, QPushButton, QV
 from repopilot.defaults import DEFAULT_MODE, MODE_DESCRIPTIONS, MODE_LABELS
 
 from . import theme
-from .icons import icon
 
 
 class ModeSelector(QWidget):
     mode_changed = Signal(str)
 
     ORDER = ("research", "manual", "autonomous")
-    ICONS = {"research": "search", "manual": "pencil", "autonomous": "sparkles"}
+    ICONS = {"research": "search", "manual": "pencil", "autonomous": "bot"}
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -34,10 +33,6 @@ class ModeSelector(QWidget):
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(5)
-        caption = QLabel("MODE")
-        caption.setProperty("role", "section")
-        row.addWidget(caption)
-
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
         self.buttons: dict[str, QPushButton] = {}
@@ -48,8 +43,6 @@ class ModeSelector(QWidget):
             button.setCheckable(True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setToolTip(MODE_DESCRIPTIONS[mode])
-            button.setIcon(icon(self.ICONS[mode], theme.mode_accent(mode), 13))
-            button.setIconSize(button.iconSize())
             self._group.addButton(button)
             self.buttons[mode] = button
             row.addWidget(button)
@@ -87,7 +80,5 @@ class ModeSelector(QWidget):
         self.set_mode(mode, announce=True)
 
     def _refresh_icons(self, selected: str) -> None:
-        for key, button in self.buttons.items():
-            color = theme.mode_accent(key) if key == selected else theme.FAINT
-            button.setIcon(icon(self.ICONS[key], color, 13))
+        for button in self.buttons.values():
             theme.refresh_styles(button)

@@ -568,6 +568,7 @@ class Database:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._settings_cache: dict[str, str] = {}
         self.init()
 
     def connect(self) -> sqlite3.Connection:
@@ -1181,8 +1182,14 @@ class Database:
         return {row["key"]: row["value"] for row in rows}
 
     def get_setting(self, key: str, default: str = "") -> str:
+        with self._lock:
+            if key in self._settings_cache:
+                return self._settings_cache[key]
         row = self.query_one("SELECT value FROM settings WHERE key = ?", (key,))
-        return str(row["value"]) if row else default
+        value = str(row["value"]) if row else default
+        with self._lock:
+            self._settings_cache[key] = value
+        return value
 
     def set_settings(self, values: dict[str, Any]) -> dict[str, str]:
         with self._lock, closing(self.connect()) as connection:
@@ -1193,4 +1200,9 @@ class Database:
                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                         (str(key), str(value)),
                     )
+        # Update the in-memory cache so this instance reads its own writes
+        # even under concurrent access from other instances.
+        with self._lock:
+            for key, value in values.items():
+                self._settings_cache[str(key)] = str(value)
         return self.get_settings()

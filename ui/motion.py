@@ -18,10 +18,21 @@ FAST = 150
 NORMAL = 200
 SLOW = 280
 
+_override: bool | None = None
+
+
+def set_enabled(enabled: bool) -> None:
+    """Apply the user's motion preference (None restores system detection)."""
+
+    global _override
+    _override = bool(enabled)
+
 
 def animations_enabled() -> bool:
     """Return whether subtle UI animation should run."""
 
+    if _override is False:
+        return False
     if os.getenv("QT_REDUCED_MOTION", "").strip().lower() in {"1", "true", "yes"}:
         return False
     app = QApplication.instance()

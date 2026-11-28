@@ -345,6 +345,7 @@ class MCPConnectionManager:
         self._states: dict[str, ConnectorState] = {}
         self._runtimes: dict[str, _Runtime] = {}
         self._loop = asyncio.new_event_loop()
+        self._closed = False
         self._thread = threading.Thread(
             target=self._run_loop, name="repopilot-mcp-connectors", daemon=True
         )
@@ -442,16 +443,39 @@ class MCPConnectionManager:
         self._loop.run_forever()
 
     def _call(self, coroutine: Any, timeout: float = 120.0) -> Any:
+        if self._closed or not self._thread.is_alive() or self._loop.is_closed():
+            # Never leave a coroutine un-awaited on a stopped loop.
+            close = getattr(coroutine, "close", None)
+            if callable(close):
+                close()
+            raise RuntimeError("The MCP connection manager is closed.")
         future = asyncio.run_coroutine_threadsafe(coroutine, self._loop)
         return future.result(timeout=timeout)
 
     def close(self) -> None:
+        """Stop every connector session and the event-loop thread.
+
+        Idempotent: application shutdown calls this from more than one place
+        (window close and context teardown). Scheduling work on a loop that is
+        already stopped leaves an un-awaited coroutine behind, which surfaces
+        as a ``RuntimeWarning`` and leaks the session. Guard the whole path.
+        """
+
+        if self._closed:
+            return
+        self._closed = True
+        if self._thread.is_alive() and not self._loop.is_closed():
+            try:
+                # Schedule directly: _call() refuses work on a closing manager.
+                future = asyncio.run_coroutine_threadsafe(
+                    self._close_all_async(), self._loop
+                )
+                future.result(timeout=10.0)
+            except Exception as exc:  # pragma: no cover - shutdown best effort
+                log_event("connector_shutdown_warning", error=str(exc))
         try:
-            self._call(self._close_all_async(), timeout=10.0)
-        except Exception as exc:  # pragma: no cover - shutdown best effort
-            log_event("connector_shutdown_warning", error=str(exc))
-        try:
-            self._loop.call_soon_threadsafe(self._loop.stop)
+            if self._thread.is_alive() and not self._loop.is_closed():
+                self._loop.call_soon_threadsafe(self._loop.stop)
             self._thread.join(timeout=5)
             if not self._loop.is_closed():
                 self._loop.close()

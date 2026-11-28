@@ -117,9 +117,11 @@ data folder.
   Code, Cursor, Codex, OpenCode and Kilo Code, restricted to projects a human
   authorizes. The HTTP server is started automatically, health-checked with a
   real MCP handshake and restarted if it exits. All connectors share one
-  connection/recovery manager with isolated status, bounded retries and real
-  tool discovery. Test execution requires a single-use approval in Settings →
-  MCP Server; there are no file-writing MCP tools. See [docs/MCP.md](docs/MCP.md).
+  connection/recovery manager with isolated status, bounded retries and   real tool discovery. Test execution requires a single-use approval in Settings →
+  MCP Server; there are no file-writing MCP tools. **Local Apps** registers your
+  own MCP clients with per-application bearer tokens (shown once, hashed at rest,
+  revocable), loopback-only HTTP, generated Python and C# client examples, and
+  connection status. See [docs/MCP.md](docs/MCP.md).
 - **Settings**: one window with AI Providers, Models (cached catalogue and provider
   default), Appearance (RepoPilot purple or ChatGPT green accent, text size), MCP
   Server (server controls, tools, authorized projects, test approvals, client
@@ -147,7 +149,7 @@ RepoPilot/
 │   ├── permissions.py        # permission gate
 │   ├── providers/            # Anthropic, Gemini, Ollama, OpenAI-compatible
 │   ├── projects/             # scanner, context selection, indexer
-│   ├── mcp/                  # server, service, lifecycle and central connection manager
+│   ├── mcp/                  # server, service, lifecycle, local apps and connection manager
 │   ├── git/                  # safe Git operations
 │   └── security/             # secret detection and commit guard
 ├── ui/

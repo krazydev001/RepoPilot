@@ -33,7 +33,7 @@ def test_main_window_builds_all_pages(qapp, tmp_path):
         assert window.projects_page.tabs.count() == 2
         assert window.chat_page.conversation_id is None
         window.chat_page.new_chat()
-        assert window.chat_page.title_label.text() == "New chat"
+        assert window.chat_page.title_label.text() == "New Chat"
     finally:
         window.close()
 
@@ -158,7 +158,7 @@ def test_sidebar_collapses_and_restores(qapp):
         assert sidebar.list.isHidden()
         sidebar.set_collapsed(False)
         assert sidebar.width() == EXPANDED_WIDTH
-        assert sidebar.new_chat_button.text() == "New chat"
+        assert sidebar.new_chat_button.text() == "New Chat"
     finally:
         sidebar.deleteLater()
 

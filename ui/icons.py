@@ -39,7 +39,7 @@ _ICONS: dict[str, str] = {
     "pencil": "<path d='M12 20h9'/><path d='M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z'/>",
     "check": "<path d='M20 6L9 17l-5-5'/>",
     "x": "<path d='M18 6L6 18M6 6l12 12'/>",
-    "sparkles": "<path d='M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z'/><path d='M19 15l.7 1.8L21.5 17.5l-1.8.7L19 20l-.7-1.8L16.5 17.5l1.8-.7z'/>",
+    "device": "<rect x='3' y='4' width='18' height='12' rx='2'/><path d='M8 20h8M12 16v4'/>",
 }
 
 _CACHE: dict[tuple[str, str, int], QIcon] = {}

@@ -72,6 +72,7 @@ class SettingsWindow(QDialog):
         self.nav = QListWidget()
         self.nav.setObjectName("SettingsNav")
         self.nav.setIconSize(QSize(17, 17))
+        self.nav.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.nav.currentRowChanged.connect(self._page_changed)
         for key, text, icon_name in CATEGORIES:
             item = QListWidgetItem(icon(icon_name, theme.MUTED, 17), text)
@@ -79,7 +80,7 @@ class SettingsWindow(QDialog):
             item.setSizeHint(QSize(0, 36))
             self.nav.addItem(item)
         rail_layout.addWidget(self.nav, 1)
-        footer = QLabel("Settings are stored locally.\nAPI keys use the Windows Credential Manager.")
+        footer = QLabel("Local data · keys in Credential Manager")
         footer.setWordWrap(True)
         footer.setStyleSheet("font-size: 8pt; color: #5C5C64;")
         rail_layout.addWidget(footer)

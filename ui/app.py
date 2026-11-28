@@ -10,9 +10,40 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from repopilot.config import APP_NAME, ensure_dirs
 from repopilot.db import DatabaseInitializationError
 
-from . import theme
+from . import motion, theme
 from .context import build_context
 from .main_window import MainWindow
+
+
+def use_dark_title_bar(window) -> bool:
+    """Ask Windows for a dark native title bar so the chrome matches the app.
+
+    Returns True when the DWM attribute was accepted. Any failure is harmless:
+    the window simply keeps the system title-bar colour.
+    """
+
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        value = ctypes.c_int(1)
+        handle = int(window.winId())
+        if not handle:
+            return False
+        dwmapi = ctypes.windll.dwmapi
+        for attribute in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (new, old)
+            result = dwmapi.DwmSetWindowAttribute(
+                handle,
+                ctypes.c_uint(attribute),
+                ctypes.byref(value),
+                ctypes.sizeof(value),
+            )
+            if result == 0:
+                return True
+    except Exception:
+        return False
+    return False
 
 
 def run(argv: list[str] | None = None) -> int:
@@ -44,7 +75,9 @@ def run(argv: list[str] | None = None) -> int:
         ctx.setting("accent", theme.ACCENT),
         ctx.setting_int("font_size", 10),
     )
+    motion.set_enabled(ctx.setting("reduce_motion", "false").strip().lower() != "true")
 
     window = MainWindow(ctx)
     window.show()
+    use_dark_title_bar(window)
     return app.exec()

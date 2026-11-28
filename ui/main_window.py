@@ -99,6 +99,9 @@ class MainWindow(QMainWindow):
         }
 
         self._connect()
+        # The reference design has no status strip; feedback is surfaced in the
+        # sidebar activity pill instead, so keep the status bar out of the way.
+        self.statusBar().setVisible(False)
         self.statusBar().showMessage("Ready")
         self._restore_geometry()
 
@@ -377,6 +380,7 @@ class MainWindow(QMainWindow):
         self.sidebar.set_project(project)
 
     def _appearance_changed(self) -> None:
+        self.chat_page.refresh_appearance()
         if self.chat_page._worker is not None:
             return
         if self.chat_page.conversation_id:

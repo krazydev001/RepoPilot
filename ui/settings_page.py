@@ -90,8 +90,6 @@ class SettingsPage(QWidget):
         storage_layout.addWidget(section("Storage"))
         self.storage_label = muted("")
         storage_layout.addWidget(self.storage_label)
-        self.schema_label = muted("")
-        storage_layout.addWidget(self.schema_label)
         storage_row = QHBoxLayout()
         self.open_folder_button = ghost_button("Open data folder")
         self.open_folder_button.clicked.connect(self.open_data_folder)
@@ -124,11 +122,11 @@ class SettingsPage(QWidget):
         index = self.default_mode_combo.findData(mode)
         self.default_mode_combo.setCurrentIndex(max(0, index))
 
-        self.storage_label.setText(f"Data folder: {DATA_DIR}\nDatabase: {DB_PATH}")
         version_row = self.ctx.db.query_one("PRAGMA user_version")
         version = (version_row or {}).get("user_version", "?")
-        self.schema_label.setText(
-            f"Schema version: {version} · Secret backend: {self.ctx.secret_backend()}"
+        self.storage_label.setText(
+            f"Data folder: {DATA_DIR}\n"
+            f"Database: {DB_PATH} · schema v{version} · {self.ctx.secret_backend()}"
         )
 
     def save(self) -> None:

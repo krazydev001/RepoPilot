@@ -42,7 +42,7 @@ NAV_ITEMS = [
 MODE_META = {
     "research": ("Research", "search"),
     "manual": ("Manual", "pencil"),
-    "autonomous": ("Autonomous", "sparkles"),
+    "autonomous": ("Autonomous", "bot"),
 }
 
 ACTIVITY_META = {
@@ -56,7 +56,7 @@ ACTIVITY_META = {
     "error": ("Needs attention", theme.DANGER),
 }
 
-EXPANDED_WIDTH = 260
+EXPANDED_WIDTH = 272
 COLLAPSED_WIDTH = 64
 
 
@@ -82,7 +82,7 @@ class Sidebar(QWidget):
 
         self.setFixedWidth(EXPANDED_WIDTH)
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 14, 12, 12)
+        root.setContentsMargins(13, 24, 13, 14)
         root.setSpacing(10)
         self._root_layout = root
 
@@ -97,7 +97,7 @@ class Sidebar(QWidget):
         top.addWidget(self._logo)
         self.brand_label = QLabel("RepoPilot")
         self.brand_label.setStyleSheet(
-            "font-size: 12pt; font-weight: 700; letter-spacing: -0.2px;"
+            "font-size: 13pt; font-weight: 700; letter-spacing: -0.1px; color: #EDE9FE;"
         )
         top.addWidget(self.brand_label)
         top.addStretch(1)
@@ -118,14 +118,17 @@ class Sidebar(QWidget):
         root.addWidget(self.search)
 
         # -- primary actions ----------------------------------------------
-        self.new_chat_button = nav_button("New chat", "plus")
+        self.new_chat_button = nav_button("New Chat", "plus")
+        self.new_chat_button.setObjectName("NewChatButton")
         self.new_chat_button.setCheckable(False)
         self.new_chat_button.setMinimumHeight(36)
+        self.new_chat_button.setIcon(icon("plus", "#FFFFFF", 17))
         self.new_chat_button.clicked.connect(self.new_chat_requested)
         root.addWidget(self.new_chat_button)
 
+        root.addSpacing(12)
         nav = QVBoxLayout()
-        nav.setSpacing(2)
+        nav.setSpacing(6)
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
         for key, text, icon_name in NAV_ITEMS:
@@ -156,26 +159,45 @@ class Sidebar(QWidget):
         root.addWidget(self.project_card)
 
         status_row = QHBoxLayout()
-        status_row.setContentsMargins(8, 2, 8, 2)
+        status_row.setContentsMargins(8, 4, 8, 4)
         status_row.setSpacing(8)
-        self.mode_dot = dot(theme.mode_accent("manual"), 7)
+        self.mode_dot = dot("#F472B6", 7)
         self.mode_label = QLabel("Manual mode")
         self.mode_label.setObjectName("ModeDescription")
         status_row.addWidget(self.mode_dot)
         status_row.addWidget(self.mode_label, 1)
-        root.addLayout(status_row)
+        self.mode_pips: dict[str, QLabel] = {}
+        for key, color in PIP_COLORS.items():
+            pip = QLabel()
+            pip.setFixedSize(7, 7)
+            pip.setStyleSheet(f"background-color: {color}; border-radius: 2px;")
+            pip.setToolTip(f"{MODE_META[key][0]} mode")
+            self.mode_pips[key] = pip
+            status_row.addWidget(pip)
+        # The composer already owns mode selection; keep this row built for the
+        # public API but out of the layout so the sidebar stays quiet.
+        self._mode_host = QWidget(self)
+        self._mode_host.setLayout(status_row)
+        self._mode_host.setVisible(False)
+        root.addWidget(self._mode_host)
 
-        activity_row = QHBoxLayout()
-        activity_row.setContentsMargins(8, 0, 8, 2)
+        self.activity_pill = QFrame()
+        self.activity_pill.setObjectName("ReadyPill")
+        self.activity_pill.setStyleSheet(
+            "QFrame#ReadyPill { background: transparent; border: none; }"
+        )
+        activity_row = QHBoxLayout(self.activity_pill)
+        activity_row.setContentsMargins(8, 0, 8, 0)
         activity_row.setSpacing(8)
-        self.activity_dot = dot(theme.FAINT, 7)
+        self.activity_dot = dot(theme.SUCCESS, 7)
         self.activity_dot.setObjectName("ActivityDot")
         self.activity_label = QLabel("Ready")
         self.activity_label.setObjectName("ActivityChip")
+        self.activity_label.setStyleSheet("border: none; padding: 0; color: #8A8A94; font-size: 8pt;")
         activity_row.addWidget(self.activity_dot)
         activity_row.addWidget(self.activity_label, 1)
-        root.addLayout(activity_row)
-        self._status_rows = (status_row, activity_row)
+        root.addWidget(self.activity_pill)
+        self._status_rows = (activity_row,)
 
         # -- recents -------------------------------------------------------
         self.recents_header = QHBoxLayout()
@@ -208,46 +230,46 @@ class Sidebar(QWidget):
         provider_layout.setContentsMargins(10, 4, 10, 4)
         provider_layout.setSpacing(8)
         self.provider_dot = dot(theme.FAINT, 7)
-        provider_layout.addWidget(self.provider_dot)
         self.provider_button = QPushButton("Checking providers…")
         self.provider_button.setProperty("variant", "ghost")
         self.provider_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.provider_button.setStyleSheet(
-            "QPushButton { padding: 0; text-align: left; color: #A1A1AA; font-size: 9pt; }"
+            "QPushButton { padding: 0; text-align: left; color: #B0B0BA; font-size: 9pt; }"
             "QPushButton:hover { color: #F5F5F5; }"
         )
         self.provider_button.clicked.connect(self.providers_requested)
         provider_layout.addWidget(self.provider_button, 1)
         root.addWidget(self.provider_row)
 
-        profile = QHBoxLayout()
-        profile.setContentsMargins(8, 4, 6, 2)
-        profile.setSpacing(9)
-        avatar = QLabel("RP")
-        avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        avatar.setFixedSize(26, 26)
-        avatar.setStyleSheet(
-            f"background-color: {theme.SURFACE}; color: {theme.TEXT}; border-radius: 13px;"
-            "font-size: 8pt; font-weight: 700;"
+        self.profile_row = QFrame()
+        self.profile_row.setObjectName("WorkspaceCard")
+        self.profile_row.setStyleSheet(
+            "QFrame#WorkspaceCard { background-color: #101014; border: 1px solid #232329;"
+            " border-radius: 10px; }"
         )
-        profile.addWidget(avatar)
+        profile = QHBoxLayout(self.profile_row)
+        profile.setContentsMargins(10, 8, 10, 8)
+        profile.setSpacing(9)
+        folder = QLabel()
+        folder.setPixmap(icon("folder", theme.FAINT, 15).pixmap(15, 15))
+        profile.addWidget(folder)
         profile_text = QVBoxLayout()
-        profile_text.setSpacing(0)
+        profile_text.setSpacing(1)
         self.profile_name = QLabel("Local workspace")
         self.profile_name.setStyleSheet("font-size: 9pt; font-weight: 600;")
         profile_text.addWidget(self.profile_name)
         self.profile_detail = muted("On-device data", wrap=False)
-        self.profile_detail.setStyleSheet("font-size: 8pt; color: #6E6E76;")
+        self.profile_detail.setStyleSheet("font-size: 8pt; color: #8A8A94; background: transparent;")
         profile_text.addWidget(self.profile_detail)
         profile.addLayout(profile_text)
         profile.addStretch(1)
-        self.profile_row = QWidget()
-        self.profile_row.setLayout(profile)
         root.addWidget(self.profile_row)
 
         self.set_active_nav("chat")
         self.set_mode("manual")
         self.set_activity("ready", "Ready")
+        self.project_card.setVisible(False)
+        self.recents_label.setVisible(False)
 
     # -- construction helpers --------------------------------------------
 
@@ -302,7 +324,7 @@ class Sidebar(QWidget):
             self.collapse_button.setFixedSize(24, 24)
             self.collapse_button.setIconSize(QSize(16, 16))
         else:
-            self._root_layout.setContentsMargins(12, 14, 12, 12)
+            self._root_layout.setContentsMargins(13, 24, 13, 14)
             self._root_layout.setSpacing(10)
             self._logo.setFixedSize(22, 22)
             logo = logo_pixmap(22)
@@ -333,7 +355,9 @@ class Sidebar(QWidget):
         self.mode_label.setVisible(not collapsed)
         self.activity_label.setVisible(not collapsed)
 
-        self.new_chat_button.setText("" if collapsed else "New chat")
+        self.new_chat_button.setText("" if collapsed else "New Chat")
+        self.project_card.setVisible(False if collapsed else self.project_title.text() != "No project attached")
+        self.recents_label.setVisible(self.list.count() > 0 and not collapsed)
         self.new_chat_button.setToolTip("New chat")
         for key, text, icon_name in NAV_ITEMS:
             button = self._nav_buttons[key]
@@ -387,10 +411,15 @@ class Sidebar(QWidget):
         text, icon_name = MODE_META[selected]
         accent = theme.mode_accent(selected)
         self.mode_label.setText(f"{text} mode")
-        self.mode_label.setStyleSheet(f"color: {accent}; font-size: 8pt;")
-        self.mode_dot.setStyleSheet(
-            f"background-color: {accent}; border-radius: 4px;"
-        )
+        self.mode_label.setStyleSheet(f"color: #C4C4CC; font-size: 8pt;")
+        self.mode_dot.setStyleSheet("background-color: #F472B6; border-radius: 3px;")
+        for key, pip in self.mode_pips.items():
+            active = key == selected
+            pip.setFixedSize(7, 7)
+            pip.setStyleSheet(
+                f"background-color: {PIP_COLORS[key]}; border-radius: 2px;"
+                f" border: {'1px solid #F4F4F7' if active else '1px solid transparent'};"
+            )
         self.mode_dot.setToolTip(MODE_DESCRIPTION.get(selected, text))
         self.mode_label.setToolTip(MODE_DESCRIPTION.get(selected, text))
         self.project_card.setStyleSheet(
@@ -404,12 +433,18 @@ class Sidebar(QWidget):
         text, color = ACTIVITY_META.get(str(state), (str(state).title() or "Ready", theme.FAINT))
         self.activity_label.setText(text)
         self.activity_label.setToolTip(detail or text)
-        self.activity_label.setStyleSheet(f"color: {color}; font-size: 8pt;")
+        self.activity_label.setStyleSheet(
+            f"color: {color if state != 'ready' else '#7EE2B8'}; font-size: 9pt;"
+            " border: none; padding: 0; background: transparent;"
+        )
         self.activity_dot.setStyleSheet(
-            f"background-color: {color}; border-radius: 4px;"
+            f"background-color: {color if state != 'ready' else '#4ADE80'}; border-radius: 3px;"
         )
 
     def set_project(self, project: dict[str, Any] | None) -> None:
+        # The header carries the project selector; the sidebar card only
+        # appears once there is a project, keeping the empty state quiet.
+        self.project_card.setVisible(project is not None and not self._collapsed)
         if project is None:
             self.project_title.setText("No project attached")
             self.project_meta.setText("Chat uses no project context")
@@ -428,6 +463,7 @@ class Sidebar(QWidget):
 
     def set_conversations(self, conversations: list[dict[str, Any]], active_id: str = "") -> None:
         self._titles = {}
+        self.recents_label.setVisible(bool(conversations) and not self._collapsed)
         self.list.blockSignals(True)
         self.list.clear()
         for conversation in conversations:
@@ -499,6 +535,13 @@ class Sidebar(QWidget):
 
     def refresh_font(self) -> None:
         self.brand_label.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))
+
+
+PIP_COLORS = {
+    "research": "#34D399",
+    "manual": "#A78BFA",
+    "autonomous": "#F472B6",
+}
 
 
 MODE_DESCRIPTION = {

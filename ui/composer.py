@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QEvent, QSize, Qt, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -35,6 +35,7 @@ class _Input(QPlainTextEdit):
 
     submitted = Signal()
     focus_changed = Signal(bool)
+    height_changed = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -44,7 +45,7 @@ class _Input(QPlainTextEdit):
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.document().setDocumentMargin(4)
-        self.setFixedHeight(30)
+        self.setFixedHeight(34)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.textChanged.connect(self._auto_grow)
 
@@ -66,9 +67,56 @@ class _Input(QPlainTextEdit):
         super().focusOutEvent(event)
         self.focus_changed.emit(False)
 
+    def _placeholder_height(self) -> int:
+        """Empty input height, accounting for a placeholder that wraps."""
+
+        if self.toPlainText().strip():
+            return 34
+        metrics = self.fontMetrics()
+        available = max(80, self.viewport().width() - 8)
+        rect = metrics.boundingRect(
+            QRect(0, 0, available, 400),
+            Qt.TextFlag.TextWordWrap,
+            self.placeholderText(),
+        )
+        return max(34, rect.height() + 14)
+
     def _auto_grow(self) -> None:
-        height = int(self.document().size().height()) + 12
-        self.setFixedHeight(max(30, min(168, height)))
+        height = max(
+            self._placeholder_height(), int(self.document().size().height()) + 12
+        )
+        target = max(34, min(168, height))
+        if self.height() != target:
+            self.setFixedHeight(target)
+            self.height_changed.emit()
+
+    def resizeEvent(self, event) -> None:  # noqa: ANN001 - Qt event
+        super().resizeEvent(event)
+        self._auto_grow()
+
+
+class ComposerShell(QFrame):
+    """Rounded surface with a gradient hairline edge, as in the reference."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._focused = False
+
+    def set_focused(self, focused: bool) -> None:
+        self._focused = bool(focused)
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: ANN001 - Qt event
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = QRectF(self.rect()).adjusted(0.9, 0.9, -0.9, -0.9)
+        pen = QPen(QColor("#8B5CF6" if self._focused else "#2B2B34"), 1.2)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(rect, 13.0, 13.0)
+        painter.end()
 
 
 class AttachmentChip(QWidget):
@@ -121,13 +169,13 @@ class Composer(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        shell = QFrame()
+        shell = ComposerShell()
         shell.setObjectName("ComposerShell")
         shell.setProperty("focused", False)
         self.shell = shell
         shell_layout = QVBoxLayout(shell)
-        shell_layout.setContentsMargins(13, 11, 11, 10)
-        shell_layout.setSpacing(7)
+        shell_layout.setContentsMargins(15, 12, 12, 10)
+        shell_layout.setSpacing(8)
 
         self._chips_row = QHBoxLayout()
         self._chips_row.setSpacing(6)
@@ -141,11 +189,15 @@ class Composer(QWidget):
         self.input.submitted.connect(self._submit)
         self.input.textChanged.connect(self._update_send_state)
         self.input.textChanged.connect(self._sync_height)
+        self.input.height_changed.connect(self._sync_height)
         self.input.focus_changed.connect(self._set_focused)
         shell_layout.addWidget(self.input)
 
         self.mode_selector = ModeSelector(shell)
         self.mode_selector.mode_changed.connect(self._mode_selected)
+        # The header already carries the active mode description; the composer
+        # stays to a single, quiet mode row like the reference design.
+        self.mode_selector.description.setVisible(False)
         shell_layout.addWidget(self.mode_selector)
 
         controls = QHBoxLayout()
@@ -163,6 +215,8 @@ class Composer(QWidget):
 
         controls.addSpacing(5)
 
+        # Provider and model live in the header pill; hiding the duplicated
+        # controls keeps the composer to one quiet row.
         self.provider_combo = QComboBox()
         self.provider_combo.setObjectName("ComposerSelect")
         self.provider_combo.setMinimumWidth(112)
@@ -170,6 +224,7 @@ class Composer(QWidget):
         self.provider_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.provider_combo.setToolTip("Active provider")
         self.provider_combo.currentIndexChanged.connect(self._provider_index_changed)
+        self.provider_combo.hide()
         controls.addWidget(self.provider_combo)
 
         self.model_combo = QComboBox()
@@ -180,17 +235,19 @@ class Composer(QWidget):
         self.model_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.model_combo.setToolTip("Model for the active provider")
         self.model_combo.currentTextChanged.connect(self._model_text_changed)
+        self.model_combo.hide()
         controls.addWidget(self.model_combo, 1)
 
         self.refresh_models_button = icon_button(
             "refresh", "Discover models for this provider", button_size=27
         )
         self.refresh_models_button.clicked.connect(self.refresh_models_requested)
+        self.refresh_models_button.hide()
         controls.addWidget(self.refresh_models_button)
 
         controls.addStretch(1)
 
-        self.send_button = round_button("arrow-up", "Send (Enter)")
+        self.send_button = round_button("arrow-up", "Send (Enter)", icon_color="#E7E7EC")
         self.send_button.clicked.connect(self._submit)
         controls.addWidget(self.send_button)
 
@@ -359,7 +416,7 @@ class Composer(QWidget):
 
     def consume_input(self) -> None:
         self.input.clear()
-        self.input.setFixedHeight(30)
+        self.input.setFixedHeight(34)
         self._sync_height()
 
     def set_streaming(self, streaming: bool) -> None:
@@ -384,14 +441,17 @@ class Composer(QWidget):
 
     def _sync_height(self) -> None:
         chips = 32 if self._attachments else 0
-        mode_height = self.mode_selector.sizeHint().height()
-        self.setFixedHeight(22 + self.input.height() + 7 + mode_height + 36 + chips)
+        mode_height = self.mode_selector.buttons["manual"].sizeHint().height() + 2
+        self.setFixedHeight(26 + self.input.height() + 8 + mode_height + 38 + chips)
+        self.updateGeometry()
 
     def focus_input(self) -> None:
         self.input.setFocus()
 
     def _set_focused(self, focused: bool) -> None:
         self.shell.setProperty("focused", bool(focused))
+        if isinstance(self.shell, ComposerShell):
+            self.shell.set_focused(bool(focused))
         theme.refresh_styles(self.shell)
 
     def changeEvent(self, event) -> None:  # noqa: ANN001 - Qt event
