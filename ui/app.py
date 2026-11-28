@@ -1,0 +1,44 @@
+"""Application bootstrap for the RepoPilot desktop client."""
+
+from __future__ import annotations
+
+import sys
+import traceback
+
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+from repopilot.config import APP_NAME, ensure_dirs
+
+from . import theme
+from .context import build_context
+from .main_window import MainWindow
+
+
+def run(argv: list[str] | None = None) -> int:
+    app = QApplication(argv if argv is not None else sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setApplicationDisplayName(APP_NAME)
+    app.setOrganizationName(APP_NAME)
+    ensure_dirs()
+
+    try:
+        ctx = build_context()
+    except Exception as exc:  # pragma: no cover - startup failure path
+        detail = traceback.format_exc(limit=3)
+        theme.apply_theme(app)
+        QMessageBox.critical(
+            None,
+            f"{APP_NAME} could not start",
+            f"The local database could not be opened.\n\n{exc}\n\n{detail}",
+        )
+        return 1
+
+    theme.apply_theme(
+        app,
+        ctx.setting("accent", theme.ACCENT),
+        ctx.setting_int("font_size", 10),
+    )
+
+    window = MainWindow(ctx)
+    window.show()
+    return app.exec()

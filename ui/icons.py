@@ -1,0 +1,104 @@
+"""Consistent Lucide-style line icons rendered from inline SVG.
+
+Using one SVG source for every icon keeps stroke weight, size and colour
+consistent without shipping an icon font or a mixed icon set.
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QByteArray, Qt
+from PySide6.QtGui import QIcon, QPainter, QPixmap
+from PySide6.QtSvg import QSvgRenderer
+
+from . import theme
+
+_ICONS: dict[str, str] = {
+    "plus": "<path d='M12 5v14M5 12h14'/>",
+    "search": "<circle cx='11' cy='11' r='7'/><path d='M20 20l-3.6-3.6'/>",
+    "panel-left": "<rect x='3' y='4' width='18' height='16' rx='2'/><path d='M9 4v16'/>",
+    "folder": "<path d='M4 7a2 2 0 012-2h4l2 2h6a2 2 0 012 2v8a2 2 0 01-2 2H6a2 2 0 01-2-2z'/>",
+    "folder-plus": "<path d='M4 7a2 2 0 012-2h4l2 2h6a2 2 0 012 2v8a2 2 0 01-2 2H6a2 2 0 01-2-2z'/><path d='M12 11v6M9 14h6'/>",
+    "file-text": "<path d='M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z'/><path d='M14 3v5h5M9 13h6M9 17h6'/>",
+    "bot": "<rect x='4' y='8' width='16' height='12' rx='3'/><path d='M12 4v4M9 14h.01M15 14h.01M9 17h6'/>",
+    "shield": "<path d='M12 3l8 3v6c0 4.5-3 7.5-8 9-5-1.5-8-4.5-8-9V6z'/><path d='M9 12l2 2 4-4'/>",
+    "flask": "<path d='M9 3h6M10 3v6L4.8 17.6A2 2 0 006.6 21h10.8a2 2 0 001.8-3.4L14 9V3'/><path d='M7.5 15h9'/>",
+    "settings": "<circle cx='12' cy='12' r='3'/><path d='M19.4 15a1.7 1.7 0 00.3 1.9l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.9-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1A1.7 1.7 0 008.9 19a1.7 1.7 0 00-1.9.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.9 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1A1.7 1.7 0 004.6 9a1.7 1.7 0 00-.3-1.9l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.9.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.9-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.9V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z'/>",
+    "key": "<path d='M21 2l-2 2M15.5 7.5L19 4M10.5 12.5a5.5 5.5 0 10-7.8 7.8 5.5 5.5 0 007.8-7.8zM10.5 12.5L21 2'/>",
+    "layers": "<path d='M12 3l9 5-9 5-9-5z'/><path d='M3 13l9 5 9-5'/>",
+    "moon": "<path d='M20 14.5A8.5 8.5 0 019.5 4 7 7 0 1020 14.5z'/>",
+    "git-branch": "<path d='M6 3v12'/><circle cx='18' cy='6' r='3'/><circle cx='6' cy='18' r='3'/><path d='M18 9a9 9 0 01-9 9'/>",
+    "server": "<rect x='3' y='4' width='18' height='6' rx='2'/><rect x='3' y='14' width='18' height='6' rx='2'/><path d='M7 7h.01M7 17h.01'/>",
+    "chevron-down": "<path d='M6 9l6 6 6-6'/>",
+    "arrow-up": "<path d='M12 19V5M6 11l6-6 6 6'/>",
+    "stop": "<rect x='7' y='7' width='10' height='10' rx='2' fill='{c}' stroke='none'/>",
+    "paperclip": "<path d='M20.5 11.5l-8.9 8.9a5 5 0 01-7.1-7.1l8.5-8.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8'/>",
+    "copy": "<rect x='9' y='9' width='11' height='11' rx='2'/><path d='M5 15V5a2 2 0 012-2h10'/>",
+    "refresh": "<path d='M20 12a8 8 0 10-2.3 5.7M20 4v6h-6'/>",
+    "more": "<path d='M5 12h.01M12 12h.01M19 12h.01'/>",
+    "trash": "<path d='M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3'/>",
+    "pencil": "<path d='M12 20h9'/><path d='M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z'/>",
+    "check": "<path d='M20 6L9 17l-5-5'/>",
+    "x": "<path d='M18 6L6 18M6 6l12 12'/>",
+    "sparkles": "<path d='M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z'/><path d='M19 15l.7 1.8L21.5 17.5l-1.8.7L19 20l-.7-1.8L16.5 17.5l1.8-.7z'/>",
+}
+
+_CACHE: dict[tuple[str, str, int], QIcon] = {}
+
+_SVG_TEMPLATE = (
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' "
+    "stroke='{color}' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'>"
+    "{body}</svg>"
+)
+
+
+def _pixmap(body: str, color: str, size: int) -> QPixmap:
+    svg = _SVG_TEMPLATE.format(color=color, body=body.replace("{c}", color))
+    renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
+    scale = 2
+    pixmap = QPixmap(size * scale, size * scale)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    renderer.render(painter)
+    painter.end()
+    pixmap.setDevicePixelRatio(scale)
+    return pixmap
+
+
+def icon(name: str, color: str | None = None, size: int = 18) -> QIcon:
+    """Return a cached multi-state icon so hover/selected states stay visible."""
+
+    body = _ICONS.get(name)
+    if body is None:
+        body = _ICONS["chevron-down"]
+    base = color or theme.MUTED
+    key = (name, base, size)
+    cached = _CACHE.get(key)
+    if cached is not None:
+        return cached
+    # Keep every pixmap alive until all addPixmap() calls have returned. Passing
+    # temporary QPixmaps here has intermittently crashed native PySide6 on
+    # Windows/Python 3.14 while adding the final (Disabled) state.
+    pixmaps = (
+        _pixmap(body, base, size),
+        _pixmap(body, "#F5F5F5", size),
+        _pixmap(body, "#F5F5F5", size),
+        _pixmap(body, "#5C5C64", size),
+    )
+    result = QIcon(pixmaps[0])
+    result.addPixmap(pixmaps[1], QIcon.Mode.Active, QIcon.State.Off)
+    result.addPixmap(pixmaps[2], QIcon.Mode.Selected, QIcon.State.Off)
+    result.addPixmap(pixmaps[3], QIcon.Mode.Disabled, QIcon.State.Off)
+    _CACHE[key] = result
+    return result
+
+
+def logo_pixmap(size: int = 28) -> QPixmap:
+    from .paths import asset_path
+
+    pixmap = QPixmap(str(asset_path("icons/logo.svg")))
+    if pixmap.isNull():
+        return pixmap
+    return pixmap.scaled(
+        size, size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+    )

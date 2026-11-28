@@ -1,0 +1,34 @@
+# Secrets and local data
+.env
+.env.*
+!.env.example
+.repopilot/
+*.db
+*.db-wal
+*.db-shm
+
+# Local workspace/tooling metadata
+.freebuff/
+.cloud-attachments/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Packaging
+/RepoPilot/
+*.spec.bak
+
+# Logs and OS noise
+*.log
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
