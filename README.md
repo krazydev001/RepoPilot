@@ -128,19 +128,23 @@ The same action is in Settings → General → Storage → *Create database*.
   Code, Cursor, Codex, OpenCode and Kilo Code, restricted to projects a human
   authorizes. The HTTP server is started automatically, health-checked with a
   real MCP handshake and restarted if it exits. All connectors share one
-  connection/recovery manager with isolated status, bounded retries and   real tool discovery. Test execution requires a single-use approval in Settings →
-  MCP Server; there are no file-writing MCP tools. **Local Apps** registers your
-  own MCP clients with per-application bearer tokens (shown once, hashed at rest,
-  revocable), loopback-only HTTP, generated Python and C# client examples, and
-  connection status. See [docs/MCP.md](docs/MCP.md).
-- **Settings**: one window with AI Providers, Models (cached catalogue and provider
-  default), Appearance (light or dark, six accents, text size, background glow,
-  reduced motion, sidebar start state), MCP Server (server controls, tools,
-  authorized projects, test approvals, client configuration and audit log),
-  General (context budget, review file limit, test timeout, ignored folders and
-  files, default mode, storage diagnostics and database creation), Git
-  Integration (repository diagnostics) and Project Settings (attach, rename,
-  rescan, remove).
+  connection/recovery manager with isolated status, bounded retries and real tool
+  discovery. The installed OpenCode CLI is detected automatically — including the
+  OpenCode desktop app's `opencode-cli.exe` — and a valid manual override survives
+  restarts, so no PATH alias is needed. Test execution requires a single-use
+  approval in Settings → MCP Server; there are no file-writing MCP tools. **Local
+  Apps** registers your own MCP clients with per-application bearer tokens (shown
+  once, hashed at rest, revocable), loopback-only HTTP, generated Python and C#
+  client examples, and connection status. See [docs/MCP.md](docs/MCP.md).
+- **Settings**: one window with searchable, grouped navigation and a live MCP
+  status bar. Categories: AI Providers, Models (cached catalogue and provider
+  default), MCP Server (server controls, detected CLI path, tools, authorized
+  projects, test approvals, client configuration and audit log), Git Integration
+  (repository diagnostics), Projects (attach, rename, rescan, remove), Appearance
+  (light or dark, six accents, text size, background glow, reduced motion, sidebar
+  start state) and General (context budget, review file limit, test timeout,
+  ignored folders and files, default mode, storage diagnostics and database
+  creation).
 
 ## Architecture
 
