@@ -6,16 +6,20 @@ import json
 from typing import Any
 
 from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QPixmap
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QGridLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QMessageBox,
     QPlainTextEdit,
     QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -66,6 +70,37 @@ class MCPTestWorker(QThread):
         self.done.emit(self.ctx.mcp.test_connection(self.transport))
 
 
+class MCPConnectorWorker(QThread):
+    """Run one connector action off the GUI thread."""
+
+    done = Signal(str, str, dict)
+
+    def __init__(
+        self,
+        ctx: AppContext,
+        key: str,
+        action: str,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.ctx = ctx
+        self.key = key
+        self.action = action
+
+    def run(self) -> None:
+        try:
+            method = getattr(self.ctx.mcp, f"connector_{self.action}")
+            result = method(self.key)
+        except Exception as exc:  # pragma: no cover - defensive UI path
+            result = {
+                "ok": False,
+                "message": f"{type(exc).__name__}: {exc}",
+                "category": "unknown",
+                "suggestion": "Check the connector configuration and MCP diagnostics log.",
+            }
+        self.done.emit(self.key, self.action, dict(result))
+
+
 class MCPPage(QWidget):
     """The MCP Server section inside RepoPilot settings."""
 
@@ -73,6 +108,11 @@ class MCPPage(QWidget):
         super().__init__(parent)
         self.ctx = ctx
         self._task: MCPTestWorker | None = None
+        self._connector_task: MCPConnectorWorker | None = None
+        self._connector_busy_key = ""
+        self._connector_keys: tuple[str, ...] = ()
+        self._connector_rows: dict[str, int] = {}
+        self._connector_buttons: dict[str, dict[str, object]] = {}
         self._busy = False
         self._approval_signature: tuple[str, ...] | None = None
 
@@ -162,6 +202,48 @@ class MCPPage(QWidget):
         self.result_label = muted("", wrap=True)
         status_layout.addWidget(self.result_label)
         layout.addWidget(status_card)
+
+        # -- connector status ---------------------------------------------
+        connectors_card = card()
+        connectors_layout = QVBoxLayout(connectors_card)
+        connectors_layout.setContentsMargins(18, 16, 18, 16)
+        connectors_layout.setSpacing(8)
+        connectors_head = QHBoxLayout()
+        connectors_head.addWidget(section("Connector connections"))
+        connectors_head.addStretch(1)
+        self.connector_badge = badge("0 connected")
+        connectors_head.addWidget(self.connector_badge)
+        connectors_layout.addLayout(connectors_head)
+        connectors_layout.addWidget(
+            muted(
+                "Every connector uses the same handshake, tool discovery and recovery path. "
+                "Connected is shown only after a real MCP initialization succeeds.",
+                wrap=True,
+            )
+        )
+        self.connector_table = QTableWidget(0, 6)
+        self.connector_table.setHorizontalHeaderLabels(
+            ["Connector", "Status", "Last success", "Tools", "Details", "Actions"]
+        )
+        self.connector_table.verticalHeader().setVisible(False)
+        self.connector_table.setEditTriggers(
+            QAbstractItemView.EditTrigger.NoEditTriggers
+        )
+        self.connector_table.setSelectionMode(
+            QAbstractItemView.SelectionMode.NoSelection
+        )
+        self.connector_table.setAlternatingRowColors(False)
+        self.connector_table.setWordWrap(False)
+        header = self.connector_table.horizontalHeader()
+        for column, width in enumerate((130, 120, 180, 110, 260, 300)):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
+            self.connector_table.setColumnWidth(column, width)
+        self.connector_table.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.connector_table.setMinimumHeight(120)
+        connectors_layout.addWidget(self.connector_table)
+        layout.addWidget(connectors_card)
 
         # -- tools --------------------------------------------------------
         tools_card = card()
@@ -346,16 +428,17 @@ class MCPPage(QWidget):
         super().hideEvent(event)
 
     def shutdown(self) -> None:
-        """Let a running connection test finish before the window is destroyed."""
+        """Let a running connection test or connector action finish cleanly."""
         self._timer.stop()
-        task = self._task
-        if task is not None and task.isRunning():
-            task.wait(35_000)
+        for task in (self._task, self._connector_task):
+            if task is not None and task.isRunning():
+                task.wait(35_000)
 
     def _tick(self) -> None:
         if self._busy:
             return
         self._refresh_status()
+        self._refresh_connectors()
         self._refresh_approvals()
         self._refresh_logs()
         self._refresh_clients()
@@ -371,6 +454,7 @@ class MCPPage(QWidget):
         self.port_spin.setValue(self.ctx.mcp.port())
         self.port_spin.blockSignals(False)
         self._refresh_status()
+        self._refresh_connectors()
         self._refresh_projects(service)
         self._refresh_approvals()
         self._refresh_logs()
@@ -416,6 +500,93 @@ class MCPPage(QWidget):
         self.port_spin.setVisible(transport == "http")
         self.port_label.setVisible(transport == "http")
         self._refresh_config()
+
+    def _refresh_connectors(self) -> None:
+        configs = self.ctx.mcp.connector_configs()
+        keys = tuple(str(config["key"]) for config in configs)
+        if keys != self._connector_keys:
+            self._connector_rows = {}
+            self._connector_buttons = {}
+            self.connector_table.setRowCount(len(configs))
+            for row, config in enumerate(configs):
+                key = str(config["key"])
+                self._connector_rows[key] = row
+                for column in range(5):
+                    self.connector_table.setItem(row, column, QTableWidgetItem(""))
+                actions = QWidget()
+                actions_layout = QHBoxLayout(actions)
+                actions_layout.setContentsMargins(0, 0, 0, 0)
+                actions_layout.setSpacing(5)
+                buttons: dict[str, object] = {}
+                for action, text in (
+                    ("connect", "Connect"),
+                    ("disconnect", "Disconnect"),
+                    ("reconnect", "Reconnect"),
+                    ("test", "Test"),
+                ):
+                    button = ghost_button(text)
+                    button.clicked.connect(
+                        lambda _checked=False, item_key=key, item_action=action: (
+                            self._connector_action(item_key, item_action)
+                        )
+                    )
+                    buttons[action] = button
+                    actions_layout.addWidget(button)
+                self.connector_table.setCellWidget(row, 5, actions)
+                self._connector_buttons[key] = buttons
+            self._connector_keys = keys
+
+        states = {str(state["key"]): state for state in self.ctx.mcp.connector_states()}
+        names = {str(config["key"]): str(config["name"]) for config in configs}
+        enabled = self.ctx.mcp.enabled()
+        connected_count = 0
+
+        def cell(row: int, column: int, text: str, color: str = "") -> QTableWidgetItem:
+            item = QTableWidgetItem(text)
+            if color:
+                item.setForeground(QColor(color))
+            self.connector_table.setItem(row, column, item)
+            return item
+
+        for key, row in self._connector_rows.items():
+            state = states.get(key, {})
+            status = str(state.get("status") or "disconnected")
+            if not enabled:
+                status = "disabled"
+            colors = {
+                "connected": theme.SUCCESS,
+                "connecting": theme.WARNING,
+                "reconnecting": theme.WARNING,
+                "failed": theme.DANGER,
+                "disconnecting": theme.MUTED,
+                "disabled": theme.FAINT,
+                "disconnected": theme.MUTED,
+            }
+            cell(row, 0, names.get(key, key))
+            cell(row, 1, status.replace("_", " ").title(), colors.get(status, theme.MUTED))
+            if status == "connected":
+                connected_count += 1
+            last_success = str(state.get("last_success") or "")
+            cell(row, 2, last_success.replace("T", " ").replace("+00:00", "") or "never")
+            tools = list(state.get("tools") or [])
+            tools_item = cell(row, 3, f"{len(tools)} discovered" if tools else "0 tools")
+            if tools:
+                tools_item.setToolTip(", ".join(str(tool) for tool in tools[:30]))
+            result = dict(state.get("result") or {})
+            detail = str(result.get("message") or state.get("error") or "—")
+            detail_item = cell(row, 4, detail.replace("\n", " ")[:160])
+            suggestion = str(result.get("suggestion") or "")
+            if suggestion:
+                detail_item.setToolTip(f"{detail}\n\nRecovery: {suggestion}")
+            else:
+                detail_item.setToolTip(detail)
+
+            busy_key = self._connector_busy_key == key
+            buttons = self._connector_buttons.get(key, {})
+            for action, button in buttons.items():
+                button.setEnabled(enabled and not busy_key and not self._busy)
+
+        self.connector_badge.setText(f"{connected_count} connected")
 
     def _refresh_projects(self, service: MCPService | None = None) -> None:
         service = service or MCPService(self.ctx.db)
@@ -673,6 +844,50 @@ class MCPPage(QWidget):
         self._set_busy(False)
         self._refresh_status()
 
+    # -- connector actions ------------------------------------------------
+
+    def _connector_action(self, key: str, action: str) -> None:
+        if self._connector_task is not None and self._connector_task.isRunning():
+            return
+        if not self.ctx.mcp.enabled():
+            QMessageBox.information(self, "MCP disabled", "Enable MCP before using connectors.")
+            return
+        self._connector_busy_key = key
+        self._refresh_connectors()
+        label = {
+            "connect": "Connecting",
+            "disconnect": "Disconnecting",
+            "reconnect": "Reconnecting",
+            "test": "Testing connection",
+        }.get(action, "Working")
+        self._set_result(f"{label} for {key}…", theme.MUTED)
+        task = MCPConnectorWorker(self.ctx, key, action, self)
+        task.done.connect(self._connector_done)
+        task.finished.connect(lambda: self._clear_connector_task(task))
+        self._connector_task = task
+        task.start()
+
+    def _connector_done(self, key: str, action: str, result: dict[str, Any]) -> None:
+        ok = bool(result.get("ok"))
+        message = str(result.get("message") or "Connector action completed.")
+        suggestion = str(result.get("suggestion") or "")
+        if suggestion and not ok:
+            message += f"\nRecovery: {suggestion}"
+        color = theme.SUCCESS if ok else theme.DANGER
+        if action == "disconnect" and ok:
+            color = theme.MUTED
+        self._set_result(message, color)
+        self._refresh_status()
+        self._refresh_connectors()
+        self._refresh_logs()
+
+    def _clear_connector_task(self, task: MCPConnectorWorker) -> None:
+        task.deleteLater()
+        if self._connector_task is task:
+            self._connector_task = None
+            self._connector_busy_key = ""
+            self._refresh_connectors()
+
     def _set_busy(self, busy: bool, message: str = "") -> None:
         self._busy = busy
         for button in (
@@ -684,6 +899,7 @@ class MCPPage(QWidget):
             button.setEnabled(not busy)
         if message:
             self._set_result(message, theme.MUTED)
+        self._refresh_connectors()
         if not busy:
             self._refresh_status()
 

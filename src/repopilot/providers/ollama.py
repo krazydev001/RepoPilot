@@ -131,7 +131,7 @@ class OllamaAdapter(ProviderAdapter):
         max_tokens: int | None = None,
     ) -> AsyncIterator[StreamChunk]:
         if not model:
-            raise ProviderError("No model is selected for this agent.", code="config")
+            raise ProviderError("No model is selected for this provider.", code="config")
         payload_messages: list[dict[str, str]] = []
         if system:
             payload_messages.append({"role": "system", "content": system})

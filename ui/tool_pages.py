@@ -92,8 +92,10 @@ class ProjectToolPage(QWidget):
         self.project_id = project_id if project else ""
         self.widget.set_project(project)
 
-    def refresh_agents(self) -> None:
-        refresh = getattr(self.widget, "refresh_agents", None)
+    def refresh_models(self) -> None:
+        """Refresh provider/model controls if the current tool exposes them."""
+
+        refresh = getattr(self.widget, "refresh_models", None)
         if callable(refresh):
             refresh()
 

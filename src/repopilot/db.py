@@ -8,15 +8,17 @@ connection so the app stays usable while a stream or a test run is active.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
+import time
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
-from .defaults import DEFAULT_AGENTS, DEFAULT_PROVIDERS, DEFAULT_SETTINGS
+from .defaults import DEFAULT_PROVIDERS, DEFAULT_SETTINGS
 
 
 def now_iso() -> str:
@@ -41,6 +43,120 @@ def _load(value: str | None, default: Any) -> Any:
         return default
 
 
+class DatabaseInitializationError(RuntimeError):
+    """A safe, actionable failure raised before any destructive repair happens."""
+
+    def __init__(
+        self,
+        path: Path,
+        reason: str,
+        *,
+        detail: str = "",
+        suggestion: str = "",
+    ) -> None:
+        self.path = Path(path)
+        self.reason = str(reason)
+        self.detail = str(detail)
+        self.suggestion = str(suggestion)
+        message = f"{reason} (database: {self.path})"
+        if detail:
+            message += f"\n{detail}"
+        if suggestion:
+            message += f"\nRecovery: {suggestion}"
+        super().__init__(message)
+
+
+class DatabaseCorruptError(DatabaseInitializationError):
+    """The file exists but is not a usable SQLite database."""
+
+    def __init__(self, path: Path, detail: str = "") -> None:
+        super().__init__(
+            path,
+            "The database file is not a valid SQLite database.",
+            detail=detail,
+            suggestion=(
+                "Do not delete the file. Restore it from a backup, or rename it and "
+                "let RepoPilot create a fresh database; the old file will be kept."
+            ),
+        )
+
+
+class DatabaseIncompatibleError(DatabaseInitializationError):
+    """The database is newer than this RepoPilot build understands."""
+
+    def __init__(self, path: Path, version: int) -> None:
+        super().__init__(
+            path,
+            f"The database schema version {version} is newer than this app supports "
+            f"({SCHEMA_VERSION}).",
+            detail="RepoPilot did not downgrade or modify the file.",
+            suggestion="Update RepoPilot, or open the database with a matching version.",
+        )
+
+
+SQLITE_HEADER = b"SQLite format 3\x00"
+LOCK_TIMEOUT_SECONDS = 30
+_FILE_LOCKS: dict[str, threading.Lock] = {}
+_FILE_LOCKS_GUARD = threading.Lock()
+
+
+def _thread_lock_for(path: Path) -> threading.Lock:
+    with _FILE_LOCKS_GUARD:
+        return _FILE_LOCKS.setdefault(str(path), threading.Lock())
+
+
+@contextmanager
+def _database_file_lock(path: Path) -> Iterator[None]:
+    """Serialize first-open migrations across threads and GUI/MCP processes."""
+
+    lock_path = path.with_name(path.name + ".init.lock")
+    with _thread_lock_for(lock_path):
+        handle = lock_path.open("a+b")
+        deadline = time.monotonic() + LOCK_TIMEOUT_SECONDS
+        acquired = False
+        try:
+            handle.seek(0)
+            if handle.read(1) == b"":
+                handle.write(b"0")
+                handle.flush()
+            handle.seek(0)
+            while not acquired:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:  # pragma: no cover - POSIX branch
+                        import fcntl
+
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    acquired = True
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise DatabaseInitializationError(
+                            path,
+                            "Another process is initializing the database.",
+                            suggestion="Wait for the other RepoPilot process to finish, then retry.",
+                        ) from None
+                    time.sleep(0.05)
+            yield
+        finally:
+            if acquired:
+                try:
+                    handle.seek(0)
+                    if os.name == "nt":
+                        import msvcrt
+
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:  # pragma: no cover - POSIX branch
+                        import fcntl
+
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            handle.close()
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS providers (
     id TEXT PRIMARY KEY,
@@ -51,24 +167,6 @@ CREATE TABLE IF NOT EXISTS providers (
     config_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS agents (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    description TEXT NOT NULL DEFAULT '',
-    provider_id TEXT,
-    model TEXT NOT NULL DEFAULT '',
-    system_prompt TEXT NOT NULL DEFAULT '',
-    agent_type TEXT NOT NULL DEFAULT 'general',
-    tools_json TEXT NOT NULL DEFAULT '[]',
-    permissions_json TEXT NOT NULL DEFAULT '{}',
-    temperature REAL,
-    max_tokens INTEGER,
-    enabled INTEGER NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    FOREIGN KEY (provider_id) REFERENCES providers(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS projects (
@@ -86,13 +184,14 @@ CREATE TABLE IF NOT EXISTS projects (
 CREATE TABLE IF NOT EXISTS conversations (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL DEFAULT 'New chat',
-    agent_id TEXT,
+    provider_id TEXT,
     project_id TEXT,
     model_override TEXT NOT NULL DEFAULT '',
+    mode TEXT NOT NULL DEFAULT 'manual',
     pinned INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    FOREIGN KEY (agent_id) REFERENCES agents(id) ON DELETE SET NULL,
+    FOREIGN KEY (provider_id) REFERENCES providers(id) ON DELETE SET NULL,
     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL
 );
 
@@ -113,7 +212,7 @@ CREATE TABLE IF NOT EXISTS reviews (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL,
     conversation_id TEXT,
-    agent_id TEXT,
+    provider_id TEXT,
     report_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
@@ -164,23 +263,304 @@ CREATE INDEX IF NOT EXISTS idx_mcp_approvals_status ON mcp_approvals(status, cre
 
 # Bump when a migration block is added below. Existing databases are upgraded in
 # place; new databases get the current schema from SCHEMA above.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+
+REQUIRED_TABLES = {
+    "providers",
+    "projects",
+    "conversations",
+    "messages",
+    "reviews",
+    "test_runs",
+    "settings",
+    "mcp_audit",
+    "mcp_approvals",
+}
+REQUIRED_COLUMNS = {
+    "providers": {"id", "name", "kind", "config_json", "enabled"},
+    "projects": {"id", "name", "root_path", "index_json"},
+    "conversations": {
+        "id",
+        "title",
+        "provider_id",
+        "project_id",
+        "model_override",
+        "mode",
+        "created_at",
+        "updated_at",
+    },
+    "messages": {"id", "conversation_id", "role", "content", "meta_json"},
+    "reviews": {"id", "project_id", "provider_id", "report_json", "created_at"},
+    "test_runs": {"id", "project_id", "command", "status", "report_json"},
+    "settings": {"key", "value"},
+    "mcp_audit": {"id", "tool", "status", "args_json", "created_at"},
+    "mcp_approvals": {"id", "project_id", "command", "status", "expires_at"},
+}
+
+CONVERSATIONS_V4_DDL = """
+CREATE TABLE conversations_v4_new (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL DEFAULT 'New chat',
+    provider_id TEXT,
+    project_id TEXT,
+    model_override TEXT NOT NULL DEFAULT '',
+    mode TEXT NOT NULL DEFAULT 'manual',
+    pinned INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (provider_id) REFERENCES providers(id) ON DELETE SET NULL,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL
+)
+"""
+REVIEWS_V4_DDL = """
+CREATE TABLE reviews_v4_new (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    conversation_id TEXT,
+    provider_id TEXT,
+    report_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+)
+"""
 
 
-def _migrate(connection: sqlite3.Connection) -> None:
-    version = int(connection.execute("PRAGMA user_version").fetchone()[0] or 0)
-    if version < 2:
-        columns = {
-            row[1] for row in connection.execute("PRAGMA table_info(conversations)")
-        }
-        if "model_override" not in columns:
+def _columns(connection: sqlite3.Connection, table: str) -> set[str]:
+    return {str(row[1]) for row in connection.execute(f"PRAGMA table_info({table})")}
+
+
+def _tables(connection: sqlite3.Connection) -> set[str]:
+    return {
+        str(row[0])
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+
+
+def _user_version(connection: sqlite3.Connection) -> int:
+    return int(connection.execute("PRAGMA user_version").fetchone()[0] or 0)
+
+
+def _execute_script(connection: sqlite3.Connection, script: str) -> None:
+    """Execute a schema script inside an existing explicit transaction."""
+
+    statement = ""
+    for line in script.splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            if statement.strip():
+                connection.execute(statement)
+            statement = ""
+    if statement.strip():
+        connection.execute(statement)
+
+
+def _add_columns(
+    connection: sqlite3.Connection, table: str, definitions: dict[str, str]
+) -> None:
+    existing = _columns(connection, table)
+    for name, definition in definitions.items():
+        if name not in existing:
+            connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+
+
+def _recover_interrupted(connection: sqlite3.Connection) -> None:
+    """Restore data left in a half-finished v4 table rebuild."""
+
+    for temporary, target in (
+        ("conversations_v4", "conversations"),
+        ("reviews_v4", "reviews"),
+    ):
+        tables = _tables(connection)
+        if temporary not in tables:
+            continue
+        if target not in tables:
+            connection.execute(f'ALTER TABLE "{temporary}" RENAME TO "{target}"')
+            continue
+        temporary_rows = int(
+            connection.execute(f'SELECT COUNT(*) FROM "{temporary}"').fetchone()[0]
+        )
+        target_rows = int(
+            connection.execute(f'SELECT COUNT(*) FROM "{target}"').fetchone()[0]
+        )
+        if temporary_rows and not target_rows:
+            shared = sorted(_columns(connection, temporary) & _columns(connection, target))
+            if not shared:
+                continue
+            names = ", ".join(f'"{name}"' for name in shared)
             connection.execute(
-                "ALTER TABLE conversations "
-                "ADD COLUMN model_override TEXT NOT NULL DEFAULT ''"
+                f'INSERT INTO "{target}" ({names}) SELECT {names} FROM "{temporary}"'
             )
-    if version != SCHEMA_VERSION:
+        if temporary_rows and target_rows:
+            # Keep the orphan table for manual review; never silently discard data.
+            continue
+        connection.execute(f'DROP TABLE IF EXISTS "{temporary}"')
+
+
+def _rebuild_table(
+    connection: sqlite3.Connection,
+    *,
+    table: str,
+    ddl: str,
+    copy_sql: str,
+) -> None:
+    """Replace a legacy table transactionally, preserving every selected row."""
+
+    temporary = f"{table}_v4_new"
+    connection.execute(f'DROP TABLE IF EXISTS "{temporary}"')
+    connection.execute(ddl)
+    connection.execute(copy_sql)
+    connection.execute(f'DROP TABLE "{table}"')
+    connection.execute(f'ALTER TABLE "{temporary}" RENAME TO "{table}"')
+
+
+def _migrate(connection: sqlite3.Connection, version: int) -> None:
+    """Upgrade legacy databases in place, preserving provider/model history.
+
+    Migration is column-driven rather than version-driven: a database that claims
+    version 4 but still has legacy columns is still repaired. The caller holds an
+    exclusive database lock and an open transaction, so an interruption rolls
+    the whole upgrade back.
+    """
+
+    tables = _tables(connection)
+    if "conversations" in tables:
+        _add_columns(
+            connection,
+            "conversations",
+            {
+                "model_override": "TEXT NOT NULL DEFAULT ''",
+                "provider_id": "TEXT",
+                "project_id": "TEXT",
+                "mode": "TEXT NOT NULL DEFAULT 'manual'",
+                "pinned": "INTEGER NOT NULL DEFAULT 0",
+                "title": "TEXT NOT NULL DEFAULT 'New chat'",
+                "created_at": "TEXT NOT NULL DEFAULT ''",
+                "updated_at": "TEXT NOT NULL DEFAULT ''",
+            },
+        )
+    if "reviews" in tables:
+        _add_columns(
+            connection,
+            "reviews",
+            {
+                "provider_id": "TEXT",
+                "conversation_id": "TEXT",
+                "project_id": "TEXT NOT NULL DEFAULT ''",
+                "report_json": "TEXT NOT NULL DEFAULT '{}'",
+                "created_at": "TEXT NOT NULL DEFAULT ''",
+            },
+        )
+
+    tables = _tables(connection)
+    conv_columns = _columns(connection, "conversations") if "conversations" in tables else set()
+    review_columns = _columns(connection, "reviews") if "reviews" in tables else set()
+
+    # Resolve legacy agent references into plain provider/model values.
+    if "agents" in tables and "agent_id" in conv_columns:
+        agents = {
+            str(row["id"]): (row["provider_id"], row["model"])
+            for row in connection.execute("SELECT id, provider_id, model FROM agents")
+        }
+        for row in connection.execute(
+            "SELECT id, agent_id, model_override FROM conversations"
+        ).fetchall():
+            provider_id, model = agents.get(str(row["agent_id"]), (None, ""))
+            override = str(row["model_override"] or "")
+            if not override and model:
+                override = str(model)
+            connection.execute(
+                "UPDATE conversations SET provider_id = ?, model_override = ? WHERE id = ?",
+                (provider_id, override, row["id"]),
+            )
+    if "agents" in tables and "agent_id" in review_columns:
+        agents = {
+            str(row["id"]): row["provider_id"]
+            for row in connection.execute("SELECT id, provider_id FROM agents")
+        }
+        for row in connection.execute("SELECT id, agent_id FROM reviews").fetchall():
+            connection.execute(
+                "UPDATE reviews SET provider_id = ? WHERE id = ?",
+                (agents.get(str(row["agent_id"])), row["id"]),
+            )
+
+    if "settings" in tables:
+        default_agent = connection.execute(
+            "SELECT value FROM settings WHERE key = 'default_agent_id'"
+        ).fetchone()
+        if default_agent:
+            agent_id = str(default_agent[0] or "")
+            if "agents" in tables and agent_id:
+                row = connection.execute(
+                    "SELECT provider_id, model FROM agents WHERE id = ?", (agent_id,)
+                ).fetchone()
+                if row:
+                    connection.execute(
+                        "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                        ("selected_provider_id", str(row[0] or "")),
+                    )
+                    connection.execute(
+                        "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                        ("selected_model", str(row[1] or "")),
+                    )
+            connection.execute("DELETE FROM settings WHERE key = 'default_agent_id'")
+
+    if "agent_id" in conv_columns:
+        _rebuild_table(
+            connection,
+            table="conversations",
+            ddl=CONVERSATIONS_V4_DDL,
+            copy_sql="""
+                INSERT INTO conversations_v4_new
+                    (id, title, provider_id, project_id, model_override, mode,
+                     pinned, created_at, updated_at)
+                SELECT id, title, provider_id, project_id,
+                       COALESCE(model_override, ''), COALESCE(mode, 'manual'),
+                       pinned, created_at, updated_at FROM conversations
+            """,
+        )
+    if "agent_id" in review_columns:
+        _rebuild_table(
+            connection,
+            table="reviews",
+            ddl=REVIEWS_V4_DDL,
+            copy_sql="""
+                INSERT INTO reviews_v4_new
+                    (id, project_id, conversation_id, provider_id, report_json, created_at)
+                SELECT id, project_id, conversation_id, provider_id, report_json, created_at
+                FROM reviews
+            """,
+        )
+
+    tables = _tables(connection)
+    if "agents" in tables:
+        connection.execute("DROP TABLE IF EXISTS agents")
+
+    if version < SCHEMA_VERSION:
         connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-    connection.commit()
+
+
+def _validate_schema(connection: sqlite3.Connection) -> tuple[set[str], dict[str, set[str]]]:
+    tables = _tables(connection)
+    missing_tables = REQUIRED_TABLES - tables
+    missing_columns: dict[str, set[str]] = {}
+    for table in sorted(REQUIRED_TABLES & tables):
+        missing = REQUIRED_COLUMNS.get(table, set()) - _columns(connection, table)
+        if missing:
+            missing_columns[table] = missing
+    return missing_tables, missing_columns
+
+
+def _check_header(path: Path) -> None:
+    if not path.exists() or path.stat().st_size == 0:
+        return
+    with path.open("rb") as handle:
+        header = handle.read(len(SQLITE_HEADER))
+    if header != SQLITE_HEADER:
+        raise DatabaseCorruptError(
+            path, f"Expected SQLite header {SQLITE_HEADER!r}, found {header!r}."
+        )
 
 
 class Database:
@@ -194,15 +574,63 @@ class Database:
         connection = sqlite3.connect(self.path, timeout=30)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
-        connection.execute("PRAGMA journal_mode = WAL")
+        connection.execute("PRAGMA busy_timeout = 30000")
         return connection
 
     def init(self) -> None:
-        with self._lock, closing(self.connect()) as connection:
-            connection.executescript(SCHEMA)
-            connection.commit()
-            _migrate(connection)
-            self._seed(connection)
+        with self._lock, _database_file_lock(self.path):
+            _check_header(self.path)
+            existed_with_data = self.path.exists() and self.path.stat().st_size > 0
+            with closing(self.connect()) as connection:
+                try:
+                    version = _user_version(connection)
+                    if version > SCHEMA_VERSION:
+                        raise DatabaseIncompatibleError(self.path, version)
+                    if existed_with_data and version == 0:
+                        tables = _tables(connection)
+                        if not (REQUIRED_TABLES & tables):
+                            raise DatabaseInitializationError(
+                                self.path,
+                                "This SQLite file is not a RepoPilot database.",
+                                detail="No RepoPilot tables were found and its schema version is 0.",
+                                suggestion=(
+                                    "Point RepoPilot at its own database, or restore the correct "
+                                    "file. RepoPilot did not modify this one."
+                                ),
+                            )
+                    connection.execute("PRAGMA journal_mode = WAL")
+
+                    # Rebuilding parent tables must not cascade-delete messages.
+                    connection.execute("PRAGMA foreign_keys = OFF")
+                    connection.execute("BEGIN IMMEDIATE")
+                    _recover_interrupted(connection)
+                    _execute_script(connection, SCHEMA)
+                    _migrate(connection, version)
+                    missing_tables, missing_columns = _validate_schema(connection)
+                    if missing_tables or missing_columns:
+                        raise DatabaseInitializationError(
+                            self.path,
+                            "The database schema is incomplete.",
+                            detail=(
+                                f"Missing tables: {sorted(missing_tables)}; "
+                                f"missing columns: {missing_columns}"
+                            ),
+                            suggestion=(
+                                "Restore the database from a backup. RepoPilot left the file "
+                                "unchanged rather than resetting your data."
+                            ),
+                        )
+                    self._seed(connection)
+                    connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                    connection.commit()
+                except sqlite3.DatabaseError as exc:
+                    connection.rollback()
+                    raise DatabaseCorruptError(self.path, str(exc)) from None
+                except Exception:
+                    connection.rollback()
+                    raise
+                finally:
+                    connection.execute("PRAGMA foreign_keys = ON")
 
     def _seed(self, connection: sqlite3.Connection) -> None:
         if connection.execute("SELECT COUNT(*) FROM providers").fetchone()[0] == 0:
@@ -223,38 +651,11 @@ class Database:
                         stamp,
                     ),
                 )
-        if connection.execute("SELECT COUNT(*) FROM agents").fetchone()[0] == 0:
-            stamp = now_iso()
-            for agent in DEFAULT_AGENTS:
-                connection.execute(
-                    """INSERT INTO agents
-                    (id, name, description, provider_id, model, system_prompt,
-                     agent_type, tools_json, permissions_json, temperature,
-                     max_tokens, enabled, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (
-                        agent["id"],
-                        agent["name"],
-                        agent["description"],
-                        agent["provider_id"],
-                        agent["model"],
-                        agent["system_prompt"],
-                        agent["agent_type"],
-                        _json(agent["tools"]),
-                        _json(agent["permissions"]),
-                        agent["temperature"],
-                        agent["max_tokens"],
-                        int(agent["enabled"]),
-                        stamp,
-                        stamp,
-                    ),
-                )
         for key, value in DEFAULT_SETTINGS.items():
             connection.execute(
                 "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
                 (key, value),
             )
-        connection.commit()
 
     # -- generic helpers -------------------------------------------------
 
@@ -338,84 +739,28 @@ class Database:
     def delete_provider(self, provider_id: str) -> None:
         self.execute("DELETE FROM providers WHERE id = ?", (provider_id,))
 
-    # -- agents ----------------------------------------------------------
+    # -- models ----------------------------------------------------------
 
-    def _agent(self, row: dict[str, Any]) -> dict[str, Any]:
-        row["enabled"] = bool(row["enabled"])
-        row["tools"] = _load(row.pop("tools_json", "[]"), [])
-        row["permissions"] = _load(row.pop("permissions_json", "{}"), {})
-        return row
+    def selected_model(self) -> tuple[str, str]:
+        """Return the one active provider id and model, or empty strings."""
 
-    def list_agents(self, enabled_only: bool = False) -> list[dict[str, Any]]:
-        sql = "SELECT * FROM agents"
-        if enabled_only:
-            sql += " WHERE enabled = 1"
-        sql += " ORDER BY name"
-        return [self._agent(row) for row in self.query(sql)]
+        provider_id = str(self.get_setting("selected_provider_id", "") or "")
+        model = str(self.get_setting("selected_model", "") or "")
+        if provider_id:
+            provider = self.get_provider(provider_id)
+            if not provider or not provider.get("enabled"):
+                return "", ""
+            if not model:
+                model = str((provider.get("config") or {}).get("default_model") or "")
+        return provider_id, model
 
-    def get_agent(self, agent_id: str) -> dict[str, Any] | None:
-        row = self.query_one("SELECT * FROM agents WHERE id = ?", (agent_id,))
-        return self._agent(row) if row else None
-
-    def create_agent(self, data: dict[str, Any]) -> dict[str, Any]:
-        agent_id = data.get("id") or new_id("agent-")
-        stamp = now_iso()
-        self.execute(
-            """INSERT INTO agents
-            (id, name, description, provider_id, model, system_prompt, agent_type,
-             tools_json, permissions_json, temperature, max_tokens, enabled,
-             created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                agent_id,
-                data["name"],
-                data.get("description", ""),
-                data.get("provider_id"),
-                data.get("model", ""),
-                data.get("system_prompt", ""),
-                data.get("agent_type", "general"),
-                _json(data.get("tools", ["chat", "project_read", "file_search"])),
-                _json(
-                    data.get(
-                        "permissions",
-                        {
-                            "project_read": True,
-                            "run_tests": False,
-                            "install_deps": False,
-                            "write_files": False,
-                        },
-                    )
-                ),
-                data.get("temperature"),
-                data.get("max_tokens"),
-                int(bool(data.get("enabled", True))),
-                stamp,
-                stamp,
-            ),
+    def set_selected_model(self, provider_id: str, model: str) -> None:
+        self.set_settings(
+            {
+                "selected_provider_id": str(provider_id or ""),
+                "selected_model": str(model or ""),
+            }
         )
-        return self.get_agent(agent_id)  # type: ignore[return-value]
-
-    def update_agent(self, agent_id: str, data: dict[str, Any]) -> dict[str, Any] | None:
-        values: dict[str, Any] = {}
-        for key in ("name", "description", "provider_id", "model", "system_prompt", "agent_type"):
-            if key in data and data[key] is not None:
-                values[key] = data[key]
-        if "tools" in data and data["tools"] is not None:
-            values["tools_json"] = _json(data["tools"])
-        if "permissions" in data and data["permissions"] is not None:
-            values["permissions_json"] = _json(data["permissions"])
-        if "temperature" in data:
-            values["temperature"] = data["temperature"]
-        if "max_tokens" in data:
-            values["max_tokens"] = data["max_tokens"]
-        if "enabled" in data and data["enabled"] is not None:
-            values["enabled"] = int(bool(data["enabled"]))
-        values["updated_at"] = now_iso()
-        self.update_row("agents", agent_id, values)
-        return self.get_agent(agent_id)
-
-    def delete_agent(self, agent_id: str) -> None:
-        self.execute("DELETE FROM agents WHERE id = ?", (agent_id,))
 
     # -- projects --------------------------------------------------------
 
@@ -511,21 +856,25 @@ class Database:
         return self._conversation(row) if row else None
 
     def create_conversation(
-        self, title: str = "New chat", agent_id: str | None = None, project_id: str | None = None
+        self,
+        title: str = "New chat",
+        provider_id: str | None = None,
+        project_id: str | None = None,
+        mode: str = "manual",
     ) -> dict[str, Any]:
         conversation_id = new_id("conv-")
         stamp = now_iso()
         self.execute(
             """INSERT INTO conversations
-            (id, title, agent_id, project_id, pinned, created_at, updated_at)
-            VALUES (?, ?, ?, ?, 0, ?, ?)""",
-            (conversation_id, title, agent_id, project_id, stamp, stamp),
+            (id, title, provider_id, project_id, mode, pinned, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, 0, ?, ?)""",
+            (conversation_id, title, provider_id, project_id, mode, stamp, stamp),
         )
         return self.get_conversation(conversation_id)  # type: ignore[return-value]
 
     def update_conversation(self, conversation_id: str, data: dict[str, Any]) -> dict[str, Any] | None:
         values: dict[str, Any] = {}
-        for key in ("title", "agent_id", "project_id", "model_override"):
+        for key in ("title", "provider_id", "project_id", "model_override", "mode"):
             if key in data:
                 values[key] = data[key]
         if "pinned" in data and data["pinned"] is not None:
@@ -624,14 +973,14 @@ class Database:
         project_id: str,
         report: dict[str, Any],
         conversation_id: str | None = None,
-        agent_id: str | None = None,
+        provider_id: str | None = None,
     ) -> dict[str, Any]:
         review_id = new_id("review-")
         self.execute(
             """INSERT INTO reviews
-            (id, project_id, conversation_id, agent_id, report_json, created_at)
+            (id, project_id, conversation_id, provider_id, report_json, created_at)
             VALUES (?, ?, ?, ?, ?, ?)""",
-            (review_id, project_id, conversation_id, agent_id, _json(report), now_iso()),
+            (review_id, project_id, conversation_id, provider_id, _json(report), now_iso()),
         )
         return self.get_review(review_id)  # type: ignore[return-value]
 

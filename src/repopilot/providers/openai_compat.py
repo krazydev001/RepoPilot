@@ -274,7 +274,7 @@ class OpenAICompatibleAdapter(ProviderAdapter):
         max_tokens: int | None = None,
     ) -> AsyncIterator[StreamChunk]:
         if not model:
-            raise ProviderError("No model is selected for this agent.", code="config")
+            raise ProviderError("No model is selected for this provider.", code="config")
         body = self._body(model, messages, system, temperature, max_tokens, True)
         for attempt in range(3):
             try:

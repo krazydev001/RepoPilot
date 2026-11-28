@@ -7,8 +7,12 @@ def test_seed_and_settings(tmp_path):
     db = Database(tmp_path / "repopilot.db")
 
     assert len(db.list_providers()) == 11
-    assert len(db.list_agents()) == 8
     assert db.get_setting("context_chars") == "60000"
+    assert db.get_setting("task_mode") == "manual"
+    tables = {
+        row["name"] for row in db.query("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    assert "agents" not in tables
 
     settings = db.set_settings({"context_chars": "12000", "custom": "ignored-by-route"})
     assert settings["context_chars"] == "12000"
@@ -17,11 +21,15 @@ def test_seed_and_settings(tmp_path):
 
 def test_conversation_and_message_lifecycle(tmp_path):
     db = Database(tmp_path / "repopilot.db")
-    agent = db.list_agents()[0]
-    conversation = db.create_conversation("Test conversation", agent["id"])
+    provider = db.list_providers()[0]
+    db.set_selected_model(provider["id"], "test-model")
+    conversation = db.create_conversation(
+        "Test conversation", provider_id=provider["id"], mode="research"
+    )
 
     assert conversation["title"] == "Test conversation"
-    assert conversation["agent_id"] == agent["id"]
+    assert conversation["provider_id"] == provider["id"]
+    assert conversation["mode"] == "research"
     assert conversation["message_count"] == 0
 
     user = db.add_message(conversation["id"], "user", "Find the bug")
@@ -56,7 +64,7 @@ def test_conversation_search_and_pin(tmp_path):
     assert db.list_conversations()[0]["id"] == second["id"]
 
 
-def test_agent_and_provider_crud(tmp_path):
+def test_selected_provider_model_and_provider_crud(tmp_path):
     db = Database(tmp_path / "repopilot.db")
     provider = db.create_provider(
         {
@@ -64,33 +72,19 @@ def test_agent_and_provider_crud(tmp_path):
             "kind": "custom",
             "base_url": "http://127.0.0.1:9999/v1",
             "enabled": True,
-            "config": {"key_optional": True},
+            "config": {"key_optional": True, "default_model": "local-model"},
         }
     )
     assert provider["enabled"] is True
     assert provider["config"]["key_optional"] is True
 
-    agent = db.create_agent(
-        {
-            "name": "Test agent",
-            "provider_id": provider["id"],
-            "model": "test-model",
-            "agent_type": "coding",
-            "tools": ["chat"],
-            "permissions": {"project_read": True},
-            "temperature": 0.1,
-            "max_tokens": 128,
-        }
+    db.set_selected_model(provider["id"], "local-model")
+    assert db.selected_model() == (provider["id"], "local-model")
+
+    updated = db.update_provider(
+        provider["id"], {"config": {"key_optional": True, "default_model": "other-model"}}
     )
-    assert agent["provider_id"] == provider["id"]
-    assert agent["tools"] == ["chat"]
-    assert agent["permissions"] == {"project_read": True}
+    assert updated["config"]["default_model"] == "other-model"
 
-    updated = db.update_agent(agent["id"], {"enabled": False, "max_tokens": 256})
-    assert updated["enabled"] is False
-    assert updated["max_tokens"] == 256
-
-    db.delete_agent(agent["id"])
-    assert db.get_agent(agent["id"]) is None
     db.delete_provider(provider["id"])
     assert db.get_provider(provider["id"]) is None

@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
-from .agent_settings import AgentSettingsPage
 from .appearance_page import AppearancePage
 from .context import AppContext
 from .git_settings_page import GitSettingsPage
@@ -29,7 +28,6 @@ from .settings_page import SettingsPage
 
 CATEGORIES = [
     ("providers", "AI Providers", "key"),
-    ("agents", "Agents", "bot"),
     ("mcp", "MCP Server", "server"),
     ("models", "Models", "layers"),
     ("appearance", "Appearance", "moon"),
@@ -41,7 +39,6 @@ CATEGORIES = [
 
 class SettingsWindow(QDialog):
     providers_changed = Signal()
-    agents_changed = Signal()
     settings_changed = Signal()
     appearance_changed = Signal()
     projects_changed = Signal()
@@ -62,7 +59,7 @@ class SettingsWindow(QDialog):
         rail = QWidget()
         rail.setFixedWidth(228)
         rail.setStyleSheet(
-            "background-color: #0B0B0B; border-right: 1px solid #1A1A1A;"
+            f"background-color: {theme.SIDEBAR}; border-right: 1px solid {theme.BORDER};"
         )
         rail_layout = QVBoxLayout(rail)
         rail_layout.setContentsMargins(14, 18, 14, 14)
@@ -93,7 +90,6 @@ class SettingsWindow(QDialog):
 
         self.pages: dict[str, QWidget] = {}
         self.providers_page = ProviderSettingsPage(ctx)
-        self.agents_page = AgentSettingsPage(ctx)
         self.mcp_page = MCPPage(ctx)
         self.models_page = ModelsPage(ctx)
         self.appearance_page = AppearancePage(ctx)
@@ -104,7 +100,6 @@ class SettingsWindow(QDialog):
         self.scrolls: dict[str, QScrollArea] = {}
         for key, page in (
             ("providers", self.providers_page),
-            ("agents", self.agents_page),
             ("mcp", self.mcp_page),
             ("models", self.models_page),
             ("appearance", self.appearance_page),
@@ -122,7 +117,6 @@ class SettingsWindow(QDialog):
             self.stack.addWidget(scroll)
 
         self.providers_page.providers_changed.connect(self._providers_changed)
-        self.agents_page.agents_changed.connect(self.agents_changed)
         self.general_page.settings_changed.connect(self.settings_changed)
         self.appearance_page.appearance_changed.connect(self.appearance_changed)
         self.models_page.models_changed.connect(self.providers_changed)
@@ -151,8 +145,6 @@ class SettingsWindow(QDialog):
     def _reload(self, key: str) -> None:
         if key == "providers":
             self.providers_page.reload()
-        elif key == "agents":
-            self.agents_page.reload()
         elif key == "mcp":
             self.mcp_page.reload()
         elif key == "models":

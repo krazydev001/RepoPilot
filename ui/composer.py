@@ -1,4 +1,4 @@
-"""Floating message composer: rounded shell, attachments, selectors, send/stop."""
+"""Message composer: provider/model selectors, task modes and a rounded input."""
 
 from __future__ import annotations
 
@@ -20,18 +20,26 @@ from PySide6.QtWidgets import (
 
 from . import theme
 from .icons import icon
+from .mode_selector import ModeSelector
 from .widgets import icon_button, round_button
+
+MODE_PLACEHOLDERS = {
+    "research": "Investigate the code and explain what you find — no changes.",
+    "manual": "Describe the issue or change. Proposed fixes stay in draft for your review.",
+    "autonomous": "Describe the outcome. Get a complete fix plan with verification steps.",
+}
 
 
 class _Input(QPlainTextEdit):
     """Enter sends, Shift+Enter inserts a newline, auto-grows up to a limit."""
 
     submitted = Signal()
+    focus_changed = Signal(bool)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("ComposerInput")
-        self.setPlaceholderText("Message RepoPilot")
+        self.setPlaceholderText(MODE_PLACEHOLDERS["manual"])
         self.setTabChangesFocus(True)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setFrameShape(QFrame.Shape.NoFrame)
@@ -50,6 +58,14 @@ class _Input(QPlainTextEdit):
             return
         super().keyPressEvent(event)
 
+    def focusInEvent(self, event) -> None:  # noqa: ANN001 - Qt event
+        super().focusInEvent(event)
+        self.focus_changed.emit(True)
+
+    def focusOutEvent(self, event) -> None:  # noqa: ANN001 - Qt event
+        super().focusOutEvent(event)
+        self.focus_changed.emit(False)
+
     def _auto_grow(self) -> None:
         height = int(self.document().size().height()) + 12
         self.setFixedHeight(max(30, min(168, height)))
@@ -63,13 +79,18 @@ class AttachmentChip(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(9, 3, 3, 3)
         layout.setSpacing(5)
-        self.setStyleSheet("background-color: #2E2E2E; border-radius: 9px;")
+        self.setStyleSheet(
+            f"background-color: {theme.SURFACE_RAISED}; border: 1px solid {theme.BORDER};"
+            " border-radius: 9px;"
+        )
         text = QLabel(f"{name}  ·  {size / 1024:.1f} KB")
-        text.setStyleSheet("color: #C9C9CF; font-size: 8pt; background: transparent;")
+        text.setStyleSheet(
+            f"color: {theme.MUTED}; font-size: 8pt; background: transparent;"
+        )
         layout.addWidget(text)
         remove = QPushButton()
         remove.setProperty("variant", "icon")
-        remove.setIcon(icon("x", theme.MUTED, 12))
+        remove.setIcon(icon("x", theme.FAINT, 12))
         remove.setIconSize(QSize(12, 12))
         remove.setFixedSize(20, 20)
         remove.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -83,8 +104,9 @@ class Composer(QWidget):
     stop_requested = Signal()
     attach_files_requested = Signal()
     attach_folder_requested = Signal()
-    agent_changed = Signal(str)
+    provider_changed = Signal(str)
     model_changed = Signal(str)
+    mode_changed = Signal(str)
     refresh_models_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -92,6 +114,7 @@ class Composer(QWidget):
         self.setObjectName("Composer")
         self._attachments: list[dict[str, Any]] = []
         self._streaming = False
+        self._mode = "manual"
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
         outer = QVBoxLayout(self)
@@ -100,10 +123,11 @@ class Composer(QWidget):
 
         shell = QFrame()
         shell.setObjectName("ComposerShell")
+        shell.setProperty("focused", False)
         self.shell = shell
         shell_layout = QVBoxLayout(shell)
-        shell_layout.setContentsMargins(12, 10, 10, 10)
-        shell_layout.setSpacing(6)
+        shell_layout.setContentsMargins(13, 11, 11, 10)
+        shell_layout.setSpacing(7)
 
         self._chips_row = QHBoxLayout()
         self._chips_row.setSpacing(6)
@@ -117,45 +141,49 @@ class Composer(QWidget):
         self.input.submitted.connect(self._submit)
         self.input.textChanged.connect(self._update_send_state)
         self.input.textChanged.connect(self._sync_height)
+        self.input.focus_changed.connect(self._set_focused)
         shell_layout.addWidget(self.input)
+
+        self.mode_selector = ModeSelector(shell)
+        self.mode_selector.mode_changed.connect(self._mode_selected)
+        shell_layout.addWidget(self.mode_selector)
 
         controls = QHBoxLayout()
         controls.setSpacing(4)
 
-        self.attach_file_button = icon_button(
-            "paperclip", "Attach files", button_size=30
-        )
+        self.attach_file_button = icon_button("paperclip", "Attach files", button_size=29)
         self.attach_file_button.clicked.connect(self.attach_files_requested)
         controls.addWidget(self.attach_file_button)
 
         self.attach_folder_button = icon_button(
-            "folder-plus", "Attach a project folder", button_size=30
+            "folder-plus", "Attach a project folder", button_size=29
         )
         self.attach_folder_button.clicked.connect(self.attach_folder_requested)
         controls.addWidget(self.attach_folder_button)
 
-        controls.addSpacing(4)
-        self.agent_combo = QComboBox()
-        self.agent_combo.setObjectName("ComposerSelect")
-        self.agent_combo.setMinimumWidth(110)
-        self.agent_combo.setMaximumWidth(190)
-        self.agent_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-        self.agent_combo.setToolTip("Agent")
-        self.agent_combo.currentIndexChanged.connect(self._agent_index_changed)
-        controls.addWidget(self.agent_combo)
+        controls.addSpacing(5)
+
+        self.provider_combo = QComboBox()
+        self.provider_combo.setObjectName("ComposerSelect")
+        self.provider_combo.setMinimumWidth(112)
+        self.provider_combo.setMaximumWidth(190)
+        self.provider_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.provider_combo.setToolTip("Active provider")
+        self.provider_combo.currentIndexChanged.connect(self._provider_index_changed)
+        controls.addWidget(self.provider_combo)
 
         self.model_combo = QComboBox()
         self.model_combo.setObjectName("ComposerSelect")
         self.model_combo.setEditable(True)
-        self.model_combo.setMinimumWidth(200)
-        self.model_combo.setMaximumWidth(300)
+        self.model_combo.setMinimumWidth(160)
+        self.model_combo.setMaximumWidth(280)
         self.model_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.model_combo.setToolTip("Model")
+        self.model_combo.setToolTip("Model for the active provider")
         self.model_combo.currentTextChanged.connect(self._model_text_changed)
         controls.addWidget(self.model_combo, 1)
 
         self.refresh_models_button = icon_button(
-            "refresh", "Discover models for this provider", button_size=28
+            "refresh", "Discover models for this provider", button_size=27
         )
         self.refresh_models_button.clicked.connect(self.refresh_models_requested)
         controls.addWidget(self.refresh_models_button)
@@ -166,7 +194,7 @@ class Composer(QWidget):
         self.send_button.clicked.connect(self._submit)
         controls.addWidget(self.send_button)
 
-        self.stop_button = round_button("stop", "Stop generating", variant="stop", icon_color="#0B0B0B")
+        self.stop_button = round_button("stop", "Stop generating", variant="stop", icon_color="#0A0C0F")
         self.stop_button.hide()
         self.stop_button.clicked.connect(self.stop_requested)
         controls.addWidget(self.stop_button)
@@ -215,44 +243,56 @@ class Composer(QWidget):
         self._rebuild_chips()
         self._update_send_state()
 
-    # -- selectors -------------------------------------------------------
+    # -- providers and models --------------------------------------------
 
-    def set_agents(self, agents: list[dict[str, Any]], current_id: str = "") -> None:
-        self.agent_combo.blockSignals(True)
-        self.agent_combo.clear()
-        for agent in agents:
-            name = str(agent.get("name") or "Agent")
-            if not agent.get("enabled", True):
+    def set_providers(self, providers: list[dict[str, Any]], current_id: str = "") -> None:
+        previous = self.current_provider_id()
+        self.provider_combo.blockSignals(True)
+        self.provider_combo.clear()
+        for provider in providers:
+            name = str(provider.get("name") or "Provider")
+            if not provider.get("enabled", True):
                 name += " (off)"
-            self.agent_combo.addItem(name, agent.get("id"))
+            self.provider_combo.addItem(name, provider.get("id"))
         if current_id:
-            index = self.agent_combo.findData(current_id)
+            index = self.provider_combo.findData(current_id)
             if index >= 0:
-                self.agent_combo.setCurrentIndex(index)
-        self.agent_combo.blockSignals(False)
-        self.agent_combo.setToolTip(
-            "Agent: " + (self.agent_combo.currentText() or "none")
+                self.provider_combo.setCurrentIndex(index)
+        elif self.provider_combo.count():
+            self.provider_combo.setCurrentIndex(0)
+        self.provider_combo.blockSignals(False)
+        current = self.current_provider_id()
+        self.provider_combo.setToolTip(
+            f"Active provider: {self.provider_combo.currentText() or 'none'}"
         )
+        self.refresh_models_button.setEnabled(bool(current) and not self._streaming)
+        if current and current != previous:
+            self.provider_changed.emit(current)
 
-    def current_agent_id(self) -> str:
-        data = self.agent_combo.currentData()
+    def current_provider_id(self) -> str:
+        data = self.provider_combo.currentData()
         return str(data) if data else ""
 
-    def set_agent_id(self, agent_id: str) -> None:
-        index = self.agent_combo.findData(agent_id)
+    def set_provider_id(self, provider_id: str) -> None:
+        index = self.provider_combo.findData(provider_id)
         if index >= 0:
-            self.agent_combo.blockSignals(True)
-            self.agent_combo.setCurrentIndex(index)
-            self.agent_combo.blockSignals(False)
-            self.agent_combo.setToolTip("Agent: " + self.agent_combo.currentText())
+            self.provider_combo.blockSignals(True)
+            self.provider_combo.setCurrentIndex(index)
+            self.provider_combo.blockSignals(False)
+            self.provider_combo.setToolTip(
+                f"Active provider: {self.provider_combo.currentText()}"
+            )
+        self.refresh_models_button.setEnabled(bool(self.current_provider_id()) and not self._streaming)
+        self._update_send_state()
 
     def set_models(self, models: list[str], current: str = "") -> None:
         self.model_combo.blockSignals(True)
         self.model_combo.clear()
         self.model_combo.addItems(models)
         editor = self.model_combo.lineEdit()
-        if current and editor is not None:
-            editor.setText(current)
+        chosen = current or (models[0] if models else "")
+        if editor is not None:
+            editor.setText(chosen)
             editor.setCursorPosition(0)
         self.model_combo.blockSignals(False)
         self._align_model_text()
@@ -278,15 +318,34 @@ class Composer(QWidget):
             editor.setAlignment(Qt.AlignmentFlag.AlignLeft)
             editor.setCursorPosition(0)
 
-    def _agent_index_changed(self, _index: int) -> None:
-        agent_id = self.current_agent_id()
-        self.agent_combo.setToolTip("Agent: " + self.agent_combo.currentText())
-        if agent_id:
-            self.agent_changed.emit(agent_id)
+    def _provider_index_changed(self, _index: int) -> None:
+        provider_id = self.current_provider_id()
+        self.provider_combo.setToolTip(
+            f"Active provider: {self.provider_combo.currentText() or 'none'}"
+        )
+        self.refresh_models_button.setEnabled(bool(provider_id) and not self._streaming)
+        self._update_send_state()
+        if provider_id:
+            self.provider_changed.emit(provider_id)
 
     def _model_text_changed(self, text: str) -> None:
         if text.strip():
             self.model_changed.emit(text.strip())
+
+    # -- modes ------------------------------------------------------------
+
+    def current_mode(self) -> str:
+        return self.mode_selector.current_mode()
+
+    def set_mode(self, mode: str) -> None:
+        self._mode = str(mode) if str(mode) in MODE_PLACEHOLDERS else "manual"
+        self.mode_selector.set_mode(self._mode, announce=False)
+        self.input.setPlaceholderText(MODE_PLACEHOLDERS[self._mode])
+
+    def _mode_selected(self, mode: str) -> None:
+        self._mode = mode
+        self.input.setPlaceholderText(MODE_PLACEHOLDERS.get(mode, MODE_PLACEHOLDERS["manual"]))
+        self.mode_changed.emit(mode)
 
     # -- submission ------------------------------------------------------
 
@@ -301,15 +360,21 @@ class Composer(QWidget):
     def consume_input(self) -> None:
         self.input.clear()
         self.input.setFixedHeight(30)
+        self._sync_height()
 
     def set_streaming(self, streaming: bool) -> None:
+        was_streaming = self._streaming
         self._streaming = streaming
         self.send_button.setVisible(not streaming)
         self.stop_button.setVisible(streaming)
+        if was_streaming != streaming:
+            from . import motion
+
+            motion.fade_in(self.stop_button if streaming else self.send_button)
         self.attach_file_button.setEnabled(not streaming)
         self.attach_folder_button.setEnabled(not streaming)
-        self.refresh_models_button.setEnabled(not streaming)
-        self.agent_combo.setEnabled(not streaming)
+        self.refresh_models_button.setEnabled(bool(self.current_provider_id()) and not streaming)
+        self.provider_combo.setEnabled(not streaming)
         self.model_combo.setEnabled(not streaming)
         self._update_send_state()
 
@@ -319,10 +384,15 @@ class Composer(QWidget):
 
     def _sync_height(self) -> None:
         chips = 32 if self._attachments else 0
-        self.setFixedHeight(20 + self.input.height() + 6 + 36 + chips)
+        mode_height = self.mode_selector.sizeHint().height()
+        self.setFixedHeight(22 + self.input.height() + 7 + mode_height + 36 + chips)
 
     def focus_input(self) -> None:
         self.input.setFocus()
+
+    def _set_focused(self, focused: bool) -> None:
+        self.shell.setProperty("focused", bool(focused))
+        theme.refresh_styles(self.shell)
 
     def changeEvent(self, event) -> None:  # noqa: ANN001 - Qt event
         super().changeEvent(event)

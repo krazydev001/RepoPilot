@@ -179,7 +179,7 @@ class GeminiAdapter(ProviderAdapter):
         if not self.api_key:
             raise ProviderError("A Gemini API key is required.", code="missing_key")
         if not model:
-            raise ProviderError("No model is selected for this agent.", code="config")
+            raise ProviderError("No model is selected for this provider.", code="config")
         body: dict[str, Any] = {"contents": self._contents(messages)}
         if system:
             body["systemInstruction"] = {"parts": [{"text": system}]}

@@ -16,13 +16,17 @@ HTTP endpoints with MCP-shaped names.
 3. Under **Authorized projects**, tick each project that MCP clients may use.
    Nothing is accessible until you do this.
 4. Keep **STDIO** for a client that should launch its own server process, or
-   choose **Streamable HTTP** and press **Start server**. The HTTP listener is
-   always bound to `127.0.0.1`.
+   choose **Streamable HTTP**. When MCP is enabled with HTTP transport, RepoPilot
+   starts the loopback server automatically at app startup and restarts it if the
+   process exits. **Start server** is still available for manual recovery. The
+   listener is always bound to `127.0.0.1`.
 5. Press **Copy STDIO** or **Copy HTTP** next to your client, and paste the
    configuration into that client's config file. The copy buttons contain the
    real interpreter and data paths for this RepoPilot installation.
-6. Press **Test MCP Connection**. RepoPilot performs an actual MCP handshake with
-   the official SDK client, lists the tools and calls project info.
+6. Press **Test MCP Connection** or use **Connect / Test** in
+   **Connector connections**. RepoPilot performs a real MCP handshake with the
+   official SDK client, negotiates capabilities and discovers tools. It does not
+   call a tool during a test.
 
 The same options are available in the **Server configuration** card. The
 generated configuration never contains an API key.
@@ -67,11 +71,51 @@ The endpoint is:
 http://127.0.0.1:8765/mcp
 ```
 
-Press **Start server** before a remote client connects. The listener is
-loopback-only; it cannot be bound to `0.0.0.0` through the app. There is no
-authentication layer in front of the loopback listener, so do not expose it with
-a tunnel, reverse proxy or port-forward. Stop the server or disable MCP when it is
-not in use. The HTTP server lives only while RepoPilot is running.
+RepoPilot starts this listener on startup and before any HTTP connection test.
+Startup checks that the port is free, then waits for a successful MCP handshake
+and `tools/list` response before reporting readiness — a plain TCP accept is not
+enough. If the port is already occupied by a healthy RepoPilot MCP server, the
+existing instance is adopted instead of spawning a duplicate. If it is occupied
+by anything else, RepoPilot reports the port conflict and suggests changing the
+port. A PID file, an instance lock and an unexpected-exit watchdog prevent orphan
+and duplicate servers. The listener is loopback-only; it cannot be bound to
+`0.0.0.0` through the app. There is no authentication layer in front of the
+loopback listener, so do not expose it with a tunnel, reverse proxy or
+port-forward. Stop the server or disable MCP when it is not in use. The HTTP
+server lives only while RepoPilot is running.
+
+## Connector connections and recovery
+
+The **Connector connections** table shows one row for each supported client
+preset and any connector registered through the shared manager. Statuses are
+`Disconnected`, `Connecting`, `Connected`, `Reconnecting`, `Failed` and
+`Disabled`. `Connected` is shown only after a real handshake and successful tool
+discovery. Each row also shows the last successful connection, discovered tool
+count and the actual error/recovery message.
+
+**Connect**, **Disconnect**, **Reconnect** and **Test** run on a background
+thread. Failed connectors are isolated: other connectors remain connected and
+can keep calling tools. Handshake and discovery failures use a bounded retry
+with exponential backoff. Tool calls are never retried automatically because an
+action may already have happened. Configuration changes while connected close
+the old session before registering the new endpoint.
+
+All connectors — including future ones — use one declarative
+`ConnectorConfig` (stdio command or HTTP URL, environment references, optional
+headers, timeouts, retry count and optional preflight checks). There is no
+per-connector connection code to drift out of sync. Structured diagnostics are
+written to `<data-dir>/mcp-manager.log` (connector, transport, attempt,
+handshake, discovery, failure category, retry, disconnect reason) and server
+output to `<data-dir>/mcp-server.log`. Credentials are redacted.
+
+### OpenCode CLI/database mismatch
+
+`Database is not empty and has no session table` is produced by an **OpenCode
+1.x CLI opening an OpenCode 2.x database**. It is not a RepoPilot database
+error. RepoPilot never deletes or rewrites that database. The OpenCode connector
+preflight detects a 1.x CLI and a v2-shaped database, marks only that connector
+as failed, and explains how to install a matching CLI version or give the CLI a
+separate data directory. Other connectors continue working.
 
 ## Client configuration
 
@@ -300,9 +344,27 @@ Run the test suite from the repository root:
 The MCP integration tests start the real server over STDIO and Streamable HTTP,
 connect with the official Python MCP `Client`, list all nine tools, call project
 tools, exercise traversal blocking and complete the approval-gated pytest run.
+Additional tests cover fresh/interrupted/incompatible database initialization,
+port conflicts, stale PIDs, healthy-server adoption, connector isolation,
+bounded retries, non-retrying tool calls, OpenCode 1.x/2.x preflight and the UI
+status table.
 
-The **Test MCP Connection** button in Settings performs the same handshake
-against your current database and transport.
+To check connections manually:
+
+1. Attach and authorize a project in **Settings → MCP Server → Authorized projects**.
+2. Select the transport. For HTTP, confirm that status shows **Server running**
+   at the configured loopback endpoint.
+3. Press **Test MCP Connection** for a one-shot handshake, then use **Connect**
+   on individual connectors for persistent sessions.
+4. Inspect the tool count and **Connector connections** status. On failure, read
+   the row's error message and `mcp-manager.log`; correct the endpoint, command,
+   environment or port and press **Reconnect**.
+5. Press **Disconnect** to close a session cleanly, or **Stop server** to shut
+   down the HTTP listener.
+
+The **Test MCP Connection** button performs the same handshake/tool discovery
+against your current database and transport through the shared connection
+manager.
 
 ## Client compatibility
 

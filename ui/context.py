@@ -8,6 +8,7 @@ from typing import Any
 from repopilot.chat import ChatService
 from repopilot.config import CONTEXT_CHARS, DB_PATH
 from repopilot.db import Database
+from repopilot.defaults import DEFAULT_MODE
 from repopilot.mcp.manager import MCPManager
 from repopilot.projects.context import ContextEngine
 from repopilot.projects.indexer import ProjectIndexer
@@ -38,11 +39,37 @@ class AppContext:
         except (TypeError, ValueError):
             return default
 
-    def enabled_agents(self) -> list[dict[str, Any]]:
-        return self.db.list_agents(enabled_only=True)
-
     def enabled_providers(self) -> list[dict[str, Any]]:
         return [provider for provider in self.db.list_providers() if provider.get("enabled")]
+
+    def active_model(self) -> tuple[dict[str, Any] | None, str]:
+        """Return the single selected provider and model for this session."""
+
+        provider_id, model = self.db.selected_model()
+        if not provider_id:
+            connected = self.enabled_providers()
+            if connected:
+                provider = connected[0]
+                provider_id = str(provider["id"])
+                model = str((provider.get("config") or {}).get("default_model") or "")
+            else:
+                return None, ""
+        provider = self.db.get_provider(provider_id)
+        if not provider or not provider.get("enabled"):
+            return None, ""
+        if not model:
+            model = str((provider.get("config") or {}).get("default_model") or "")
+        return provider, model
+
+    def set_active_model(self, provider_id: str, model: str) -> None:
+        self.db.set_selected_model(provider_id, model)
+
+    def task_mode(self) -> str:
+        mode = str(self.setting("task_mode", DEFAULT_MODE) or DEFAULT_MODE)
+        return mode if mode in {"research", "manual", "autonomous"} else DEFAULT_MODE
+
+    def set_task_mode(self, mode: str) -> None:
+        self.db.set_settings({"task_mode": mode})
 
     def secret_backend(self) -> str:
         return self.secrets.backend_name()

@@ -8,6 +8,7 @@ import traceback
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from repopilot.config import APP_NAME, ensure_dirs
+from repopilot.db import DatabaseInitializationError
 
 from . import theme
 from .context import build_context
@@ -24,12 +25,17 @@ def run(argv: list[str] | None = None) -> int:
     try:
         ctx = build_context()
     except Exception as exc:  # pragma: no cover - startup failure path
-        detail = traceback.format_exc(limit=3)
         theme.apply_theme(app)
+        if isinstance(exc, DatabaseInitializationError):
+            heading = "The local database could not be opened safely."
+            detail = exc.suggestion or "Restore the database from a backup."
+        else:
+            heading = f"An unexpected startup error occurred: {type(exc).__name__}."
+            detail = traceback.format_exc(limit=3)
         QMessageBox.critical(
             None,
             f"{APP_NAME} could not start",
-            f"The local database could not be opened.\n\n{exc}\n\n{detail}",
+            f"{heading}\n\n{exc}\n\n{detail}",
         )
         return 1
 

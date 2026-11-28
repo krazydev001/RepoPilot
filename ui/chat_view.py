@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import theme
+from . import motion, theme
 from .markdown import render_markdown
 from .widgets import icon_button, muted, suggestion_button
 
@@ -117,13 +117,17 @@ class _TypingDots(QLabel):
         self._frame = 0
         self.setText(self.FRAMES[0])
         self.show()
-        self._timer.start()
+        if motion.animations_enabled():
+            self._timer.start()
 
     def stop(self) -> None:
         self._timer.stop()
         self.hide()
 
     def _tick(self) -> None:
+        if not motion.animations_enabled():
+            self._timer.stop()
+            return
         self._frame = (self._frame + 1) % len(self.FRAMES)
         self.setText(self.FRAMES[self._frame])
 
@@ -135,6 +139,16 @@ class MessageWidget(QWidget):
     retry_requested = Signal(str)
     edit_requested = Signal(str, str)
 
+    ACTIVITY_LABELS = {
+        "thinking": "Thinking",
+        "files": "Reading files",
+        "responding": "Writing",
+        "fixing": "Preparing fix",
+        "success": "Complete",
+        "stopped": "Stopped",
+        "error": "Failed",
+    }
+
     def __init__(self, message: dict[str, Any], parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.message = dict(message)
@@ -145,6 +159,7 @@ class MessageWidget(QWidget):
         self._content = str(message.get("content") or "")
         self.setObjectName("MessageWidget")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
+        motion.fade_in(self, motion.FAST)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -199,20 +214,25 @@ class MessageWidget(QWidget):
             header.setContentsMargins(0, 0, 0, 0)
             header.setSpacing(8)
 
-            avatar = QLabel(self._initial(str(meta.get("agent_name") or "Assistant")))
+            provider_name = str(meta.get("provider_name") or "RepoPilot")
+            avatar = QLabel(self._initial(provider_name))
             avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
             avatar.setFixedSize(22, 22)
             avatar.setStyleSheet(
-                f"background-color: {theme.SURFACE}; color: {theme.TEXT};"
+                f"background-color: {theme.SURFACE}; color: {theme.accent()};"
                 "border-radius: 11px; font-size: 8pt; font-weight: 700;"
             )
             header.addWidget(avatar)
 
-            name_label = QLabel(str(meta.get("agent_name") or "Assistant"))
+            name_label = QLabel(provider_name)
             name_font = QFont("Segoe UI", 9)
             name_font.setWeight(QFont.Weight.DemiBold)
             name_label.setFont(name_font)
             header.addWidget(name_label)
+            self.activity_label = QLabel()
+            self.activity_label.setObjectName("ActivityChip")
+            self.activity_label.setVisible(False)
+            header.addWidget(self.activity_label)
             if meta.get("model"):
                 model_label = muted(str(meta["model"]), wrap=False)
                 model_label.setStyleSheet("font-size: 8pt; color: #6E6E76;")
@@ -347,6 +367,34 @@ class MessageWidget(QWidget):
 
     def meta(self) -> dict[str, Any]:
         return dict(self.message.get("meta") or {})
+
+    def set_activity(self, state: str, detail: str = "") -> None:
+        """Reflect a real lifecycle state; no progress is invented."""
+
+        label = self.activity_label if hasattr(self, "activity_label") else None
+        if label is None:
+            return
+        text = self.ACTIVITY_LABELS.get(str(state), "")
+        if not text:
+            label.setVisible(False)
+            return
+        color = {
+            "success": theme.SUCCESS,
+            "error": theme.DANGER,
+            "stopped": theme.FAINT,
+        }.get(str(state), theme.accent())
+        label.setText(text)
+        label.setToolTip(detail or text)
+        label.setStyleSheet(
+            f"color: {color}; border-color: {theme.BORDER};"
+            " font-size: 8pt; padding: 2px 7px; border-radius: 8px;"
+        )
+        label.setVisible(True)
+
+    def refresh_markdown(self) -> None:
+        """Re-render after a theme or mode accent change."""
+
+        self.view.set_markdown(self._content or ("…" if self.message.get("_streaming") else ""))
 
     # -- actions ---------------------------------------------------------
 
@@ -539,3 +587,9 @@ class ChatView(QScrollArea):
     def keep_in_view(self) -> None:
         if self._at_bottom():
             self._scroll_to_bottom(force=True)
+
+    def refresh_markdown(self) -> None:
+        """Re-render every message so code colours follow the active mode."""
+
+        for widget in self.findChildren(MessageWidget):
+            widget.refresh_markdown()

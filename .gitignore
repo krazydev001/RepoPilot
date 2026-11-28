@@ -32,3 +32,6 @@ dist/
 Thumbs.db
 .idea/
 .vscode/
+
+# Local UI check artifacts
+artifacts/

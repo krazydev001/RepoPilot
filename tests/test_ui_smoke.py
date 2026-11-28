@@ -27,8 +27,9 @@ def test_main_window_builds_all_pages(qapp, tmp_path):
     ctx = build_context(tmp_path / "ui.db")
     window = MainWindow(ctx)
     try:
-        assert window.stack.count() == 5
-        assert window.chat_page.composer.agent_combo.count() >= 1
+        assert window.stack.count() == 4
+        assert len(ctx.db.list_providers()) == 11
+        assert window.chat_page.composer.provider_combo.count() == len(ctx.enabled_providers())
         assert window.projects_page.tabs.count() == 2
         assert window.chat_page.conversation_id is None
         window.chat_page.new_chat()
@@ -46,7 +47,7 @@ def test_message_widget_renders_markdown_and_code(qapp):
             "role": "assistant",
             "content": "### Result\n\n```python\nprint('hi')\n```",
             "meta": {
-                "agent_name": "Reviewer",
+                "provider_name": "Test provider",
                 "model": "test-model",
                 "context_files": [{"path": "a.py"}],
             },
@@ -91,6 +92,60 @@ def test_composer_send_button_requires_content(qapp):
         composer.deleteLater()
 
 
+def test_mode_selector_changes_placeholder_description_and_accent(qapp):
+    from ui import theme
+    from ui.composer import Composer
+
+    composer = Composer()
+    chosen: list[str] = []
+    composer.mode_changed.connect(chosen.append)
+    try:
+        composer.mode_selector.buttons["research"].click()
+        assert composer.current_mode() == "research"
+        assert chosen == ["research"]
+        assert "no changes" in composer.input.placeholderText().lower()
+        assert theme.current_mode() == "research"
+        assert theme.accent() == theme.mode_accent("research")
+
+        composer.mode_selector.buttons["autonomous"].click()
+        assert composer.current_mode() == "autonomous"
+        assert "verification" in composer.input.placeholderText().lower()
+        assert theme.accent() == theme.mode_accent("autonomous")
+    finally:
+        composer.mode_selector.set_mode("manual", announce=False)
+        theme.set_accent(theme.ACCENT)
+        theme.apply_theme(qapp, theme.ACCENT)
+        composer.deleteLater()
+
+
+def test_activity_states_follow_real_lifecycle(qapp):
+    from ui.chat_view import MessageWidget
+
+    widget = MessageWidget(
+        {
+            "id": "a1",
+            "role": "assistant",
+            "content": "Working",
+            "meta": {"provider_name": "Test provider", "model": "m"},
+        }
+    )
+    try:
+        widget.set_activity("thinking", "Preparing request")
+        assert widget.activity_label.text() == "Thinking"
+        assert widget.activity_label.toolTip() == "Preparing request"
+        widget.set_activity("success", "Response complete")
+        assert widget.activity_label.text() == "Complete"
+        assert not widget.activity_label.isHidden()
+    finally:
+        widget.deleteLater()
+
+
+def test_offscreen_mode_skips_animation(qapp):
+    from ui import motion
+
+    assert not motion.animations_enabled()
+
+
 def test_sidebar_collapses_and_restores(qapp):
     from ui.sidebar import COLLAPSED_WIDTH, EXPANDED_WIDTH, Sidebar
 
@@ -117,7 +172,6 @@ def test_settings_window_categories(qapp, tmp_path):
     try:
         assert set(window.pages) == {
             "providers",
-            "agents",
             "mcp",
             "models",
             "appearance",
@@ -131,3 +185,29 @@ def test_settings_window_categories(qapp, tmp_path):
         assert window.stack.currentWidget() is window.scrolls["appearance"]
     finally:
         window.close()
+
+
+def test_review_report_uses_active_provider_model(qapp, tmp_path):
+    from ui.context import build_context
+    from ui.review_report import ReviewReportWidget
+
+    ctx = build_context(tmp_path / "review-ui.db")
+    provider = ctx.db.create_provider(
+        {
+            "id": "review-provider",
+            "name": "Review provider",
+            "kind": "custom",
+            "base_url": "http://127.0.0.1:9/v1",
+            "enabled": True,
+            "config": {"key_optional": True, "default_model": "review-model"},
+        }
+    )
+    widget = ReviewReportWidget(ctx)
+    try:
+        widget.refresh_models()
+        assert widget.provider_combo.count() == 1
+        assert widget.current_provider_id() == provider["id"]
+        assert widget.current_model() == "review-model"
+        assert ctx.db.selected_model() == (provider["id"], "review-model")
+    finally:
+        widget.deleteLater()

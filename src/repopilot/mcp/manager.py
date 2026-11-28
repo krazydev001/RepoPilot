@@ -1,18 +1,36 @@
-"""Process and configuration management for the desktop MCP Manager."""
+"""Public MCP manager used by the desktop app.
+
+Configuration generation stays here; process lifecycle lives in
+:mod:`repopilot.mcp.lifecycle`; every connection (including tests) goes through
+the shared :class:`repopilot.mcp.connections.MCPConnectionManager`.
+"""
 
 from __future__ import annotations
 
 import json
 import os
-import socket
-import subprocess
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
-from ..config import APP_NAME, DATA_DIR, ROOT
+from ..config import (
+    APP_NAME,
+    DATA_DIR,
+    MCP_DEFAULT_PORT,
+    MCP_ENDPOINT,
+    MCP_HOST,
+    ROOT,
+    valid_mcp_port,
+)
 from ..db import Database
+from .connections import (
+    ConnectionResult,
+    ConnectorConfig,
+    MCPConnectionManager,
+    _extract_result,
+)
+from .lifecycle import MCPServerLifecycle, endpoint_url
+from .logging_utils import log_event
 from .service import MCPService, TOOL_DEFINITIONS, redact_text
 
 CLIENTS: list[dict[str, str]] = [
@@ -67,12 +85,23 @@ def _toml_string(value: str) -> str:
     return json.dumps(str(value), ensure_ascii=False)
 
 
+def _normal_port(port: int) -> int:
+    return port if valid_mcp_port(port) else MCP_DEFAULT_PORT
+
+
 def _environment(data_dir: Path | None = None) -> dict[str, str]:
     return {
         "PYTHONPATH": str(ROOT / "src"),
         "REPOPILOT_DATA_DIR": str(data_dir or DATA_DIR),
         "PYTHONUTF8": "1",
     }
+
+
+def _endpoint(port: int) -> str:
+    host = MCP_HOST
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"http://{host}:{_normal_port(port)}{MCP_ENDPOINT}"
 
 
 def _stdio_config() -> dict[str, Any]:
@@ -85,36 +114,27 @@ def _stdio_config() -> dict[str, Any]:
 
 
 def _http_config(port: int) -> dict[str, Any]:
-    return {"type": "http", "url": f"http://127.0.0.1:{port}/mcp"}
+    return {"type": "http", "url": _endpoint(port)}
 
 
 def client_config(client: str, transport: str, port: int) -> str:
     """Return a ready-to-paste configuration for one supported MCP client."""
+
     mode = "http" if transport == "http" else "stdio"
+    port = _normal_port(port)
     stdio = _stdio_config()
     http = _http_config(port)
+    url = _endpoint(port)
     if client == "claude":
-        if mode == "stdio":
-            payload = {"mcpServers": {"repopilot": stdio}}
-        else:
-            payload = {"mcpServers": {"repopilot": http}}
+        payload = {"mcpServers": {"repopilot": http if mode == "http" else stdio}}
         return _json(payload)
     if client == "cursor":
-        if mode == "stdio":
-            payload = {"mcpServers": {"repopilot": stdio}}
-        else:
-            # Cursor accepts a URL without a type for remote servers.
-            payload = {
-                "mcpServers": {
-                    "repopilot": {"url": f"http://127.0.0.1:{port}/mcp"}
-                }
-            }
-        return _json(payload)
+        server = {"url": url} if mode == "http" else stdio
+        return _json({"mcpServers": {"repopilot": server}})
     if client == "codex":
         if mode == "stdio":
             env = ", ".join(
-                f"{key} = {_toml_string(value)}"
-                for key, value in _environment().items()
+                f"{key} = {_toml_string(value)}" for key, value in _environment().items()
             )
             return (
                 "[mcp_servers.repopilot]\n"
@@ -124,7 +144,7 @@ def client_config(client: str, transport: str, port: int) -> str:
             )
         return (
             "[mcp_servers.repopilot]\n"
-            f"url = {_toml_string(f'http://127.0.0.1:{port}/mcp')}\n"
+            f"url = {_toml_string(url)}\n"
             "startup_timeout_sec = 20\n"
         )
     if client in {"opencode", "kilo"}:
@@ -140,32 +160,54 @@ def client_config(client: str, transport: str, port: int) -> str:
                 ],
                 "environment": _environment(),
             }
-            if client == "kilo":
-                server.update({"enabled": True, "timeout": 300000})
         else:
-            server = {
-                "type": "remote",
-                "url": f"http://127.0.0.1:{port}/mcp",
-                "oauth": False,
-            }
-            if client == "kilo":
-                server.update({"enabled": True, "timeout": 300000})
-        if client == "opencode":
-            payload = {"$schema": "https://opencode.ai/config.json", "mcp": {"servers": {"repopilot": server}}}
-        else:
-            payload = {"mcp": {"repopilot": server}}
+            server = {"type": "remote", "url": url, "oauth": False}
+        if client == "kilo":
+            server.update({"enabled": True, "timeout": 300000})
+        payload = (
+            {"$schema": "https://opencode.ai/config.json", "mcp": {"servers": {"repopilot": server}}}
+            if client == "opencode"
+            else {"mcp": {"repopilot": server}}
+        )
         return _json(payload)
     raise ValueError(f"Unknown MCP client: {client}")
 
 
+def _opencode_preflight() -> dict[str, Any]:
+    """Declarative prerequisite check; no RepoPilot code names the CLI internals."""
+
+    database = (
+        "${APPDATA}/opencode/opencode.db"
+        if os.name == "nt"
+        else "~/.local/share/opencode/opencode.db"
+    )
+    return {
+        "command": ["opencode", "--version"],
+        "version_prefix": "1.",
+        "database": database,
+        "required_tables_any": ["session"],
+        "mismatch_message": (
+            "OpenCode 1.x cannot open the OpenCode 2.x database "
+            "('Database is not empty and has no session table')."
+        ),
+        "suggestion": (
+            "Install an OpenCode CLI version that matches the 2.x service, or point the "
+            "CLI at a separate data directory. RepoPilot did not modify that database."
+        ),
+    }
+
+
 class MCPManager:
-    """Owns the optional loopback HTTP process and the MCP test client."""
+    """Facade for lifecycle, connector registry, tests and configuration text."""
 
     def __init__(self, db: Database) -> None:
         self.db = db
-        self.process: subprocess.Popen[bytes] | None = None
-        self.started_at: float | None = None
-        self.log_path = self.db.path.parent / "mcp-server.log"
+        self.log_path = db.path.parent / "mcp-server.log"
+        self.lifecycle = MCPServerLifecycle(db)
+        self.connections = MCPConnectionManager(
+            db, log_path=db.path.parent / "mcp-manager.log"
+        )
+        self._sync_connectors()
 
     # -- persisted settings ---------------------------------------------
 
@@ -173,149 +215,162 @@ class MCPManager:
         return self.db.get_setting("mcp_enabled", "0") == "1"
 
     def transport(self) -> str:
-        value = self.db.get_setting("mcp_transport", "stdio")
+        value = (self.db.get_setting("mcp_transport", "stdio") or "stdio").strip().lower()
         return value if value in {"stdio", "http"} else "stdio"
 
     def port(self) -> int:
-        try:
-            value = int(self.db.get_setting("mcp_http_port", "8765") or "8765")
-        except (TypeError, ValueError):
-            value = 8765
-        return value if 1024 <= value <= 65535 else 8765
+        raw = self.db.get_setting("mcp_http_port", str(MCP_DEFAULT_PORT))
+        return int(raw) if valid_mcp_port(raw) else MCP_DEFAULT_PORT
 
     def set_enabled(self, enabled: bool) -> None:
         self.db.set_settings({"mcp_enabled": "1" if enabled else "0"})
         if not enabled:
             self.stop()
+            self._disconnect_all("MCP disabled")
+        else:
+            self._sync_connectors()
+        log_event("mcp_enabled_changed", enabled=enabled)
 
     def set_transport(self, transport: str) -> None:
         if transport not in {"stdio", "http"}:
             raise ValueError("transport must be stdio or http")
-        if self.is_running():
-            self.stop()
+        if self.lifecycle.is_running():
+            self.lifecycle.stop()
         self.db.set_settings({"mcp_transport": transport})
+        self._sync_connectors()
+        log_event("mcp_transport_changed", transport=transport)
 
     def set_port(self, port: int) -> None:
-        if not 1024 <= int(port) <= 65535:
+        value = int(port)
+        if not valid_mcp_port(value):
             raise ValueError("port must be between 1024 and 65535")
-        if self.is_running():
-            self.stop()
-        self.db.set_settings({"mcp_http_port": str(port)})
+        if self.lifecycle.is_running():
+            self.lifecycle.stop()
+        old = self.port()
+        self.db.set_settings({"mcp_http_port": str(value)})
+        self._sync_connectors()
+        log_event("mcp_port_changed", old_port=old, new_port=value)
 
-    # -- HTTP process ----------------------------------------------------
+    # -- lifecycle delegation -------------------------------------------
 
     def is_running(self) -> bool:
-        return self.process is not None and self.process.poll() is None
-
-    def status(self) -> dict[str, Any]:
-        transport = self.transport()
-        return {
-            "enabled": self.enabled(),
-            "transport": transport,
-            "port": self.port(),
-            "endpoint": f"http://127.0.0.1:{self.port()}/mcp",
-            "running": self.is_running(),
-            "pid": self.process.pid if self.is_running() and self.process else None,
-            "started_at": self.started_at,
-            "log_path": str(self.log_path),
-        }
-
-    def _command(self) -> list[str]:
-        return [
-            sys.executable,
-            "-m",
-            "repopilot.mcp.server",
-            "--transport",
-            "streamable-http",
-            "--port",
-            str(self.port()),
-            "--host",
-            "127.0.0.1",
-        ]
-
-    def _environment(self) -> dict[str, str]:
-        env = dict(os.environ)
-        env.update(_environment(self.db.path.parent))
-        return env
+        return self.lifecycle.is_running()
 
     def start(self) -> tuple[bool, str]:
-        if not self.enabled():
-            return False, "Enable the MCP server first."
-        if self.transport() != "http":
-            return False, "STDIO servers are launched on demand by each MCP client."
-        if self.is_running():
-            return True, "The Streamable HTTP server is already running."
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        try:
-            if self.log_path.exists() and self.log_path.stat().st_size > 1_000_000:
-                self.log_path.unlink()
-            log = self.log_path.open("ab")
-            creationflags = 0
-            if os.name == "nt":
-                creationflags = (
-                    subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
-                )
-            self.process = subprocess.Popen(
-                self._command(),
-                cwd=str(ROOT),
-                env=self._environment(),
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                creationflags=creationflags,
-                start_new_session=os.name != "nt",
-            )
-            log.close()
-        except OSError as exc:
-            self.process = None
-            return False, f"Could not start the MCP server: {exc}"
-        self.started_at = time.time()
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            if self.process.poll() is not None:
-                tail = self.logs_tail(1500)
-                self.process = None
-                return False, "The MCP server exited during startup.\n" + tail
-            try:
-                with socket.create_connection(("127.0.0.1", self.port()), timeout=0.4):
-                    return True, f"Streamable HTTP server listening at {self.status()['endpoint']}."
-            except OSError:
-                time.sleep(0.15)
-        self.stop()
-        return False, "The MCP server did not become ready on the configured port."
+        return self.lifecycle.start()
 
     def stop(self) -> None:
-        process = self.process
-        self.process = None
-        self.started_at = None
-        if process is None or process.poll() is not None:
-            return
-        try:
-            process.terminate()
-            process.wait(timeout=4)
-        except Exception:
-            try:
-                process.kill()
-            except Exception:
-                pass
+        self.lifecycle.stop()
+
+    def ensure_running(self, reason: str = "on demand") -> tuple[bool, str]:
+        return self.lifecycle.ensure_running(reason=reason)
+
+    def autostart(self) -> tuple[bool, str]:
+        return self.lifecycle.autostart()
+
+    def status(self) -> dict[str, Any]:
+        status = self.lifecycle.status()
+        status["connectors"] = self.connector_states()
+        return status
 
     def logs_tail(self, chars: int = 5000) -> str:
         try:
             data = self.log_path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             return ""
-        return redact_text(data[-max(200, int(chars)):], max(200, int(chars)))
+        limit = max(200, int(chars))
+        return redact_text(data[-limit:], limit)
 
-    def autostart(self) -> None:
-        if self.enabled() and self.transport() == "http" and not self.is_running():
-            self.start()
+    def close(self) -> None:
+        self.stop()
+        self.connections.close()
+
+    # -- connector registry ---------------------------------------------
+
+    def _builtin_configs(self) -> list[ConnectorConfig]:
+        mode = self.transport()
+        port = self.port()
+        configs: list[ConnectorConfig] = []
+        for client in CLIENTS:
+            if mode == "http":
+                config = ConnectorConfig(
+                    key=client["key"],
+                    name=client["name"],
+                    transport="http",
+                    url=endpoint_url(port),
+                    timeout_seconds=8,
+                    retries=1,
+                )
+            else:
+                config = ConnectorConfig(
+                    key=client["key"],
+                    name=client["name"],
+                    transport="stdio",
+                    command=sys.executable,
+                    args=["-m", "repopilot.mcp.server", "--transport", "stdio"],
+                    cwd=str(ROOT),
+                    env=_environment(self.db.path.parent),
+                    timeout_seconds=15,
+                    retries=1,
+                )
+            if client["key"] == "opencode":
+                config.preflight = _opencode_preflight()
+            configs.append(config)
+        return configs
+
+    def _sync_connectors(self) -> None:
+        for config in self._builtin_configs():
+            self.connections.register(config)
+
+    def _disconnect_all(self, reason: str) -> None:
+        for config in self.connections.configs():
+            try:
+                self.connections.disconnect(config.key)
+            except Exception as exc:  # pragma: no cover - isolation
+                log_event("connector_disconnect_warning", connector=config.key, error=str(exc))
+        log_event("connectors_disconnected", reason=reason)
+
+    def connector_configs(self) -> list[dict[str, Any]]:
+        return [config.safe_config() for config in self.connections.configs()]
+
+    def connector_states(self) -> list[dict[str, Any]]:
+        states = {state["key"]: state for state in self.connections.states()}
+        ordered: list[dict[str, Any]] = []
+        for client in CLIENTS:
+            state = states.pop(client["key"], None)
+            if state is not None:
+                ordered.append(state)
+        ordered.extend(states.values())
+        return ordered
+
+    def connector_connect(self, key: str) -> dict[str, Any]:
+        return self.connections.connect(key).to_dict()
+
+    def connector_disconnect(self, key: str) -> dict[str, Any]:
+        return self.connections.disconnect(key).to_dict()
+
+    def connector_reconnect(self, key: str) -> dict[str, Any]:
+        return self.connections.reconnect(key).to_dict()
+
+    def connector_test(self, key: str) -> dict[str, Any]:
+        return self.connections.test(key).to_dict()
+
+    def connector_call_tool(
+        self, key: str, tool: str, arguments: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        return self.connections.call_tool(key, tool, arguments or {}).to_dict()
+
+    def register_connector(self, config: dict[str, Any]) -> None:
+        """Register any future connector declaratively (no code change needed)."""
+
+        self.connections.register(ConnectorConfig(**dict(config)))
 
     # -- tool/client information ----------------------------------------
 
     def tool_definitions(self) -> list[dict[str, str]]:
         return list(TOOL_DEFINITIONS)
 
-    def docs_path(self):
+    def docs_path(self) -> Path:
         return ROOT / "docs" / "MCP.md"
 
     def connected_clients(self, limit: int = 8) -> list[str]:
@@ -325,7 +380,7 @@ class MCPManager:
             name = str(row.get("client") or "").strip()
             if not name or name == "RepoPilot MCP Manager":
                 continue
-            if name and name not in seen:
+            if name not in seen:
                 seen.append(name)
             if len(seen) >= limit:
                 break
@@ -339,14 +394,27 @@ class MCPManager:
         return client_config(client, transport or self.transport(), self.port())
 
     def configuration_preview(self) -> str:
-        mode = self.transport()
-        if mode == "http":
+        if self.transport() == "http":
+            port = self.port()
+            command = " ".join(
+                [
+                    sys.executable,
+                    "-m",
+                    "repopilot.mcp.server",
+                    "--transport",
+                    "streamable-http",
+                    "--host",
+                    MCP_HOST,
+                    "--port",
+                    str(port),
+                ]
+            )
             return (
-                f"Transport: Streamable HTTP\n"
-                f"Endpoint: http://127.0.0.1:{self.port()}/mcp\n"
-                f"Bind: 127.0.0.1 only\n"
-                f"Launch: {' '.join(self._command())}\n\n"
-                f"{client_config('claude', 'http', self.port())}"
+                "Transport: Streamable HTTP\n"
+                f"Endpoint: {endpoint_url(port)}\n"
+                f"Bind: {MCP_HOST} only\n"
+                f"Launch: {command}\n\n"
+                f"{client_config('claude', 'http', port)}"
             )
         return (
             "Transport: STDIO (client-managed)\n"
@@ -355,29 +423,65 @@ class MCPManager:
             f"{client_config('claude', 'stdio', self.port())}"
         )
 
-    # -- actual MCP client test ----------------------------------------
+    # -- actual MCP client test -----------------------------------------
 
     def test_connection(self, transport: str | None = None) -> dict[str, Any]:
-        """Connect with the official MCP client and exercise a tool."""
+        """Handshake and discover tools through the shared connection manager."""
+
         mode = transport or self.transport()
+        mode = "http" if mode == "http" else "stdio"
         if not self.enabled():
             return {"ok": False, "message": "Enable the MCP server first."}
-        started_here = False
         try:
             if mode == "http":
-                if not self.is_running():
-                    ok, message = self.start()
-                    if not ok:
-                        return {"ok": False, "message": message}
-                    started_here = True
-            target = self._client_target(mode)
-            result = _run_client_test(target, self.db)
+                ok, message = self.ensure_running(reason="connection test")
+                if not ok:
+                    return {"ok": False, "message": message}
+            if mode == "http":
+                config = ConnectorConfig(
+                    key="connection-test-http",
+                    name="Connection test",
+                    transport="http",
+                    url=endpoint_url(self.port()),
+                    timeout_seconds=8,
+                    retries=0,
+                )
+            else:
+                config = ConnectorConfig(
+                    key="connection-test-stdio",
+                    name="Connection test",
+                    transport="stdio",
+                    command=sys.executable,
+                    args=["-m", "repopilot.mcp.server", "--transport", "stdio"],
+                    cwd=str(ROOT),
+                    env=_environment(self.db.path.parent),
+                    timeout_seconds=15,
+                    retries=0,
+                )
+            probe = MCPConnectionManager.probe(config)
+            result = {
+                "ok": probe.ok,
+                "message": probe.message,
+                "category": probe.category.value if probe.category else "",
+                "suggestion": probe.suggestion,
+                "protocol": probe.protocol,
+                "server": probe.server or APP_NAME,
+                "tool_count": len(probe.tools),
+                "tools": probe.tools,
+                "tool_call": None,
+            }
             self.db.record_mcp_audit(
                 tool="connection_test",
                 args={"transport": mode},
-                status="ok" if result.get("ok") else "error",
-                message=str(result.get("message") or "")[:500],
+                status="ok" if probe.ok else "error",
+                message=str(probe.message)[:500],
                 client="RepoPilot MCP Manager",
+            )
+            log_event(
+                "connection_test_complete",
+                transport=mode,
+                ok=probe.ok,
+                category=probe.category.value if probe.category else "",
             )
             return result
         except Exception as exc:
@@ -392,77 +496,22 @@ class MCPManager:
                 )
             except Exception:
                 pass
+            log_event("connection_test_error", transport=mode, error=message)
             return {"ok": False, "message": message}
-        finally:
-            if started_here:
-                self.stop()
 
-    def _client_target(self, mode: str):
-        from mcp import StdioServerParameters
+    def call_tool(
+        self, key: str, tool: str, arguments: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Call a discovered tool through the centralized, non-retrying path."""
 
-        if mode == "stdio":
-            return StdioServerParameters(
-                command=sys.executable,
-                args=["-m", "repopilot.mcp.server", "--transport", "stdio"],
-                env=self._environment(),
-                cwd=str(ROOT),
-            )
-        return f"http://127.0.0.1:{self.port()}/mcp"
+        return self.connections.call_tool(key, tool, arguments or {}).to_dict()
+
+    _extract_tool_result = staticmethod(_extract_result)
 
 
-def _extract_tool_result(result: Any) -> Any:
-    structured = getattr(result, "structured_content", None)
-    if structured is not None:
-        return structured
-    for item in getattr(result, "content", []) or []:
-        text = getattr(item, "text", None)
-        if text:
-            try:
-                return json.loads(text)
-            except ValueError:
-                return text
-    return None
-
-
-def _run_client_test(target: Any, db: Database) -> dict[str, Any]:
-    import asyncio
-
-    async def run() -> dict[str, Any]:
-        from mcp import Client
-
-        async with Client(target, read_timeout_seconds=30) as client:
-            tools = await client.list_tools()
-            names = [tool.name for tool in tools.tools]
-            authorized = [
-                project for project in MCPService(db).authorized_projects() if project.get("id")
-            ]
-            tool_result = None
-            tool_call_ok = True
-            if authorized:
-                result = await client.call_tool(
-                    "repopilot_get_project_info",
-                    {"project_id": authorized[0]["id"]},
-                )
-                tool_call_ok = not bool(getattr(result, "is_error", False))
-                tool_result = _extract_tool_result(result)
-            server_info = client.server_info
-            return {
-                "ok": tool_call_ok,
-                "protocol": client.protocol_version,
-                "server": getattr(server_info, "name", APP_NAME),
-                "tool_count": len(names),
-                "tools": names,
-                "tool_call": tool_result,
-                "message": (
-                    f"MCP handshake OK · {len(names)} tools · official Python MCP client"
-                    + (
-                        " · tool call succeeded."
-                        if tool_result is not None
-                        else " · authorize a project to test a tool call."
-                    )
-                    if tool_call_ok
-                    else "MCP handshake OK, but the test tool call returned an error."
-                ),
-            }
-
-    return asyncio.run(run())
+__all__ = [
+    "CLIENTS",
+    "MCPManager",
+    "client_config",
+    "ConnectionResult",
+]

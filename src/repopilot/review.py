@@ -477,7 +477,7 @@ def _extract_json(text: str) -> dict[str, Any] | None:
 
 async def model_review(
     project: dict[str, Any],
-    agent: dict[str, Any],
+    model_config: dict[str, Any] | None,
     adapter: ProviderAdapter,
     categories: list[str],
     max_files: int,
@@ -519,15 +519,15 @@ Rules:
 PROJECT CONTEXT:
 {context['text']}
 """
-    system = compose_system_prompt(agent) + "\n\nYou are now producing a structured code review JSON object."
+    system = compose_system_prompt("research") + "\n\nYou are now producing a structured code review JSON object."
     response = ""
     try:
         async for chunk in adapter.stream_chat(
-            model=str(agent.get("model") or ""),
+            model=str((model_config or {}).get("model") or ""),
             messages=[{"role": "user", "content": prompt}],
             system=system,
             temperature=0.1,
-            max_tokens=int(agent.get("max_tokens") or 4096),
+            max_tokens=4096,
         ):
             if chunk.type == "delta":
                 response += chunk.text
@@ -588,7 +588,7 @@ PROJECT CONTEXT:
 
 def build_report(
     project: dict[str, Any],
-    agent: dict[str, Any] | None,
+    model_config: dict[str, Any] | None,
     findings: list[dict[str, Any]],
     categories: list[str],
     model_meta: dict[str, Any],
@@ -603,10 +603,9 @@ def build_report(
         "project_id": project.get("id"),
         "project_name": project.get("name"),
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "agent": {
-            "id": (agent or {}).get("id"),
-            "name": (agent or {}).get("name"),
-            "model": (agent or {}).get("model"),
+        "model_info": {
+            "provider": (model_config or {}).get("provider_name"),
+            "model": (model_config or {}).get("model"),
         },
         "categories": categories or list(CATEGORIES),
         "summary": summary
@@ -625,7 +624,7 @@ def build_report(
 
 async def run_review(
     project: dict[str, Any],
-    agent: dict[str, Any] | None,
+    model_config: dict[str, Any] | None,
     adapter: ProviderAdapter | None,
     categories: list[str],
     max_files: int = 40,
@@ -637,9 +636,9 @@ async def run_review(
         "model_error": None,
         "context_files": [],
     }
-    if adapter and agent and agent.get("model"):
+    if adapter and model_config and model_config.get("model"):
         model_findings, model_meta = await model_review(
-            project, agent, adapter, categories, max_files
+            project, model_config, adapter, categories, max_files
         )
     combined: list[dict[str, Any]] = []
     seen: set[tuple[str, int, str]] = set()
@@ -658,4 +657,4 @@ async def run_review(
     )
     for index, finding in enumerate(combined, start=1):
         finding["id"] = f"finding-{index}"
-    return build_report(project, agent, combined, categories, model_meta)
+    return build_report(project, model_config, combined, categories, model_meta)

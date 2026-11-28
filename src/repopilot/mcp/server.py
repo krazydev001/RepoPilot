@@ -28,7 +28,16 @@ from typing import Any
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError as SDKToolError
 
-from ..config import APP_NAME, APP_VERSION, DB_PATH
+from ..config import (
+    APP_NAME,
+    APP_VERSION,
+    DB_PATH,
+    MCP_DEFAULT_PORT,
+    MCP_ENDPOINT,
+    MCP_HOST,
+    loopback_host,
+    valid_mcp_port,
+)
 from ..db import Database
 from .service import (
     MCPService,
@@ -399,11 +408,8 @@ def build_server(db: Database | None = None) -> MCPServer:
 
 
 def _port_from_setting(db: Database) -> int:
-    try:
-        value = int(db.get_setting("mcp_http_port", "8765") or "8765")
-    except (TypeError, ValueError):
-        value = 8765
-    return value if 1024 <= value <= 65535 else 8765
+    value = db.get_setting("mcp_http_port", str(MCP_DEFAULT_PORT)) or str(MCP_DEFAULT_PORT)
+    return int(value) if valid_mcp_port(value) else MCP_DEFAULT_PORT
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -416,13 +422,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--host",
-        default="127.0.0.1",
-        help="Loopback host for Streamable HTTP (default: 127.0.0.1)",
+        default=MCP_HOST,
+        help=f"Loopback host for Streamable HTTP (default: {MCP_HOST})",
     )
     parser.add_argument("--port", type=int, default=0, help="Port for Streamable HTTP")
     args = parser.parse_args(argv)
 
-    if args.host not in {"127.0.0.1", "localhost", "::1"}:
+    if not loopback_host(args.host):
         print(
             "RepoPilot MCP: HTTP is restricted to loopback addresses.", file=sys.stderr
         )
@@ -437,7 +443,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     port = args.port or _port_from_setting(db)
-    if not 1024 <= port <= 65535:
+    if not valid_mcp_port(port):
         print("RepoPilot MCP: port must be between 1024 and 65535.", file=sys.stderr)
         return 2
 
@@ -449,14 +455,15 @@ def main(argv: list[str] | None = None) -> int:
         server.run("stdio")
     else:
         print(
-            f"RepoPilot MCP Streamable HTTP listening on http://{args.host}:{port}/mcp",
+            f"RepoPilot MCP Streamable HTTP listening on "
+            f"http://{args.host}:{port}{MCP_ENDPOINT}",
             file=sys.stderr,
         )
         server.run(
             "streamable-http",
             host=args.host,
             port=port,
-            streamable_http_path="/mcp",
+            streamable_http_path=MCP_ENDPOINT,
         )
     return 0
 

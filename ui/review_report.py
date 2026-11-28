@@ -31,6 +31,7 @@ from repopilot.secrets_store import SecretStoreError
 from . import theme
 from .context import AppContext
 from .markdown import render_markdown
+from .models import cached_models
 from .theme import SEVERITY_COLORS
 from .widgets import (
     badge,
@@ -58,19 +59,26 @@ class ReviewReportWidget(QWidget):
         layout.setSpacing(10)
 
         intro = muted(
-            "Static analysis always runs locally. When the selected agent has a connected "
-            "provider, model-assisted review uses real file excerpts and drops findings that "
-            "reference files outside the supplied context.",
+            "Static analysis always runs locally. When the active provider is connected, "
+            "model-assisted review uses real file excerpts and drops findings that reference "
+            "files outside the supplied context.",
             wrap=True,
         )
         layout.addWidget(intro)
 
         controls = QHBoxLayout()
         controls.setSpacing(8)
-        controls.addWidget(muted("Agent", wrap=False))
-        self.agent_combo = QComboBox()
-        self.agent_combo.setMinimumWidth(190)
-        controls.addWidget(self.agent_combo)
+        controls.addWidget(muted("Provider", wrap=False))
+        self.provider_combo = QComboBox()
+        self.provider_combo.setMinimumWidth(150)
+        self.provider_combo.currentIndexChanged.connect(self._provider_changed)
+        controls.addWidget(self.provider_combo)
+        controls.addWidget(muted("Model", wrap=False))
+        self.model_combo = QComboBox()
+        self.model_combo.setEditable(True)
+        self.model_combo.setMinimumWidth(170)
+        self.model_combo.currentTextChanged.connect(self._model_changed)
+        controls.addWidget(self.model_combo)
         controls.addWidget(muted("Max files", wrap=False))
         self.max_files_spin = QSpinBox()
         self.max_files_spin.setRange(1, 200)
@@ -131,6 +139,7 @@ class ReviewReportWidget(QWidget):
         body.addLayout(filters)
 
         self.tree = QTreeWidget()
+        self.tree.setObjectName("ReportTree")
         self.tree.setColumnCount(4)
         self.tree.setHeaderLabels(["Severity", "Category", "Location", "Finding"])
         self.tree.header().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
@@ -153,25 +162,70 @@ class ReviewReportWidget(QWidget):
         split.addWidget(detail_card, 2)
         layout.addLayout(split, 1)
 
-        self.refresh_agents()
+        self.refresh_models()
 
     # -- lifecycle -------------------------------------------------------
 
-    def refresh_agents(self) -> None:
-        current = self.current_agent_id()
-        self.agent_combo.blockSignals(True)
-        self.agent_combo.clear()
-        for agent in self.ctx.enabled_agents():
-            self.agent_combo.addItem(str(agent["name"]), agent["id"])
-        if current:
-            index = self.agent_combo.findData(current)
-            if index >= 0:
-                self.agent_combo.setCurrentIndex(index)
-        self.agent_combo.blockSignals(False)
+    def refresh_models(self) -> None:
+        """Show the one active provider/model pair, with other pairs available."""
 
-    def current_agent_id(self) -> str:
-        data = self.agent_combo.currentData()
+        active_provider, active_model = self.ctx.active_model()
+        current_provider = self.current_provider_id() or (
+            str(active_provider["id"]) if active_provider else ""
+        )
+        providers = self.ctx.enabled_providers()
+        valid = {str(provider["id"]) for provider in providers}
+        if current_provider not in valid:
+            current_provider = next(iter(valid), "")
+        self.provider_combo.blockSignals(True)
+        self.provider_combo.clear()
+        for provider in providers:
+            self.provider_combo.addItem(str(provider["name"]), provider["id"])
+        if current_provider:
+            index = self.provider_combo.findData(current_provider)
+            if index >= 0:
+                self.provider_combo.setCurrentIndex(index)
+        self.provider_combo.blockSignals(False)
+        self._fill_models(current_provider, active_model if active_provider else "")
+        if current_provider and self.current_model():
+            self.ctx.set_active_model(current_provider, self.current_model())
+
+    def _fill_models(self, provider_id: str, preferred: str = "") -> None:
+        provider = self.ctx.db.get_provider(provider_id) if provider_id else None
+        models: list[str] = [
+            str(item.get("id"))
+            for item in cached_models(self.ctx, provider_id)
+            if item.get("id")
+        ]
+        default = str((provider.get("config") or {}).get("default_model") or "") if provider else ""
+        for candidate in (preferred, default, self.current_model()):
+            if candidate and candidate not in models:
+                models.append(candidate)
+        current = preferred or default or self.current_model()
+        self.model_combo.blockSignals(True)
+        self.model_combo.clear()
+        self.model_combo.addItems(models)
+        self.model_combo.setEditText(current)
+        self.model_combo.blockSignals(False)
+
+    def current_provider_id(self) -> str:
+        data = self.provider_combo.currentData()
         return str(data) if data else ""
+
+    def current_model(self) -> str:
+        return self.model_combo.currentText().strip()
+
+    def _provider_changed(self, _index: int) -> None:
+        provider_id = self.current_provider_id()
+        if not provider_id:
+            return
+        self._fill_models(provider_id)
+        self.ctx.set_active_model(provider_id, self.current_model())
+
+    def _model_changed(self, text: str) -> None:
+        provider_id = self.current_provider_id()
+        if provider_id and text.strip():
+            self.ctx.set_active_model(provider_id, text.strip())
 
     def set_project(self, project: dict[str, Any] | None) -> None:
         self.project = project
@@ -202,35 +256,44 @@ class ReviewReportWidget(QWidget):
     def run_review(self) -> None:
         if not self.project or self._task:
             return
-        agent = self.ctx.db.get_agent(self.current_agent_id())
-        if not agent:
-            QMessageBox.warning(
-                self, "No agent", "Enable an agent in Connected Agents to review code."
-            )
-            return
         categories = [key for key, check in self.category_checks.items() if check.isChecked()]
         if not categories:
             categories = list(CATEGORIES)
         max_files = int(self.max_files_spin.value())
 
+        provider_id = self.current_provider_id()
+        model = self.current_model()
+        provider = self.ctx.db.get_provider(provider_id) if provider_id else None
         adapter = None
-        model_note = "Static analysis only — no connected provider for this agent."
-        provider = self.ctx.db.get_provider(agent.get("provider_id") or "")
-        if provider and provider.get("enabled") and agent.get("model"):
+        model_config: dict[str, Any] | None = None
+        model_note = "Static analysis only — no connected provider selected."
+
+        if provider and provider.get("enabled") and model:
             try:
-                key = self.ctx.secrets.get_key(provider["id"])
+                key = self.ctx.secrets.get_key(str(provider["id"]))
             except SecretStoreError as exc:
                 key = None
                 model_note = f"Static analysis only — secret store error: {exc}"
-            if key or (provider and key_is_optional(provider)):
+            if key or key_is_optional(provider):
                 adapter = get_adapter(provider, key)
-                model_note = f"Static analysis plus model review with {provider['name']} ({agent['model']})."
+                model_config = {
+                    "id": provider["id"],
+                    "provider_id": provider["id"],
+                    "provider_name": provider["name"],
+                    "model": model,
+                    "config": provider.get("config") or {},
+                }
+                model_note = (
+                    f"Static analysis plus model review with {provider['name']} ({model})."
+                )
+        elif provider and not model:
+            model_note = "Static analysis only — choose a model to add model review."
 
         self.run_button.setEnabled(False)
         self.status_label.setText("Running review… " + model_note)
         project = dict(self.project)
         task = AsyncTask(
-            lambda: run_review(project, agent, adapter, categories, max_files), self
+            lambda: run_review(project, model_config, adapter, categories, max_files), self
         )
         task.finished_ok.connect(self._review_done)
         task.failed.connect(self._review_failed)
@@ -250,7 +313,7 @@ class ReviewReportWidget(QWidget):
             self.ctx.db.create_review(
                 str(report["project_id"]),
                 report,
-                agent_id=self.current_agent_id() or None,
+                provider_id=self.current_provider_id() or None,
             )
             saved = "Report saved."
         except Exception as exc:  # pragma: no cover - defensive
@@ -358,8 +421,8 @@ class ReviewReportWidget(QWidget):
             f"# Code review — {report.get('project_name')}",
             "",
             f"Generated: {report.get('generated_at')}",
-            f"Agent: {(report.get('agent') or {}).get('name') or '—'} · "
-            f"Model: {(report.get('agent') or {}).get('model') or '—'}",
+            f"Provider: {(report.get('model_info') or {}).get('provider') or '—'} · "
+            f"Model: {(report.get('model_info') or {}).get('model') or '—'}",
             f"Model review used: {'yes' if report.get('model_used') else 'no'}",
         ]
         if report.get("model_error"):

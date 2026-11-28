@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from repopilot.config import DATA_DIR, DB_PATH, ensure_dirs
+from repopilot.defaults import DEFAULT_MODE, MODE_LABELS, MODES
 
 from .context import AppContext
 from .widgets import card, divider, ghost_button, label, muted, primary_button, section, toast_message
@@ -71,9 +72,11 @@ class SettingsPage(QWidget):
         self.ignored_files_edit.setPlaceholderText("comma-separated file names or globs")
         form.addRow("Ignored files", self.ignored_files_edit)
 
-        self.default_agent_combo = QComboBox()
-        self.default_agent_combo.setMinimumWidth(260)
-        form.addRow("Default agent", self.default_agent_combo)
+        self.default_mode_combo = QComboBox()
+        self.default_mode_combo.setMinimumWidth(260)
+        for mode in MODES:
+            self.default_mode_combo.addItem(MODE_LABELS[mode], mode)
+        form.addRow("Default mode", self.default_mode_combo)
 
         self.auto_scan_check = QCheckBox("Rescan a project when it is re-attached")
         form.addRow("Scanning", self.auto_scan_check)
@@ -117,12 +120,9 @@ class SettingsPage(QWidget):
         self.ignored_files_edit.setText(self.ctx.setting("ignored_files", ""))
         self.auto_scan_check.setChecked(self.ctx.setting("auto_scan", "true") == "true")
 
-        self.default_agent_combo.clear()
-        self.default_agent_combo.addItem("None", "")
-        for agent in self.ctx.db.list_agents():
-            self.default_agent_combo.addItem(str(agent["name"]), agent["id"])
-        index = self.default_agent_combo.findData(self.ctx.setting("default_agent_id", ""))
-        self.default_agent_combo.setCurrentIndex(max(0, index))
+        mode = self.ctx.task_mode() or DEFAULT_MODE
+        index = self.default_mode_combo.findData(mode)
+        self.default_mode_combo.setCurrentIndex(max(0, index))
 
         self.storage_label.setText(f"Data folder: {DATA_DIR}\nDatabase: {DB_PATH}")
         version_row = self.ctx.db.query_one("PRAGMA user_version")
@@ -138,7 +138,7 @@ class SettingsPage(QWidget):
             "test_timeout": str(self.test_timeout_spin.value()),
             "ignored_dirs": self.ignored_dirs_edit.text().strip(),
             "ignored_files": self.ignored_files_edit.text().strip(),
-            "default_agent_id": str(self.default_agent_combo.currentData() or ""),
+            "task_mode": str(self.default_mode_combo.currentData() or DEFAULT_MODE),
             "auto_scan": "true" if self.auto_scan_check.isChecked() else "false",
         }
         try:

@@ -113,14 +113,15 @@ def test_conversation_opens_in_transcript(qapp, tmp_path):
     from ui.main_window import MainWindow
 
     ctx = build_context(tmp_path / "history.db")
-    agent = ctx.db.list_agents()[0]
-    conversation = ctx.db.create_conversation("Saved chat", agent_id=agent["id"])
+    provider = ctx.db.list_providers()[0]
+    ctx.db.set_selected_model(provider["id"], "saved-model")
+    conversation = ctx.db.create_conversation("Saved chat", provider_id=provider["id"])
     ctx.db.add_message(conversation["id"], "user", "What does this project do?")
     ctx.db.add_message(
         conversation["id"],
         "assistant",
         "It is a sample project.",
-        meta={"agent_name": agent["name"], "model": agent["model"]},
+        meta={"provider_name": provider["name"], "model": "saved-model"},
     )
 
     window = MainWindow(ctx)

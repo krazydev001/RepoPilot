@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QByteArray
+from PySide6.QtCore import QByteArray, QThread, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
     QHBoxLayout,
     QInputDialog,
     QMainWindow,
@@ -14,16 +15,32 @@ from PySide6.QtWidgets import (
 
 from repopilot.config import APP_NAME
 
-from .agent_settings import AgentSettingsPage
+from . import theme
 from .chat_page import ChatPage
 from .context import AppContext
 from .file_browser import FileBrowserDialog
 from .project_panel import ProjectPanel
 from .settings_window import SettingsWindow
 from .sidebar import Sidebar
-from .theme import app_icon
 from .tool_pages import ProjectToolPage
 from .widgets import confirm, toast_message
+
+
+class MCPAutostartWorker(QThread):
+    """Start the loopback MCP server without blocking the first paint."""
+
+    done = Signal(bool, str)
+
+    def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.ctx = ctx
+
+    def run(self) -> None:
+        try:
+            ok, message = self.ctx.mcp.autostart()
+        except Exception as exc:  # pragma: no cover - defensive startup
+            ok, message = False, f"MCP autostart failed: {exc}"
+        self.done.emit(ok, message)
 
 
 class MainWindow(QMainWindow):
@@ -31,10 +48,11 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.ctx = ctx
         self.setWindowTitle(APP_NAME)
-        self.setWindowIcon(app_icon())
-        self.setMinimumSize(980, 640)
-        self.resize(1400, 900)
+        self.setWindowIcon(theme.app_icon())
+        self.setMinimumSize(900, 600)
+        self.resize(1440, 920)
         self.settings_window: SettingsWindow | None = None
+        self._mcp_autostart: MCPAutostartWorker | None = None
 
         central = QWidget()
         central.setObjectName("Root")
@@ -65,14 +83,12 @@ class MainWindow(QMainWindow):
             "Detect, approve and run project tests locally. Nothing executes without your "
             "confirmation.",
         )
-        self.agents_page = AgentSettingsPage(ctx)
 
         for page in (
             self.chat_page,
             self.projects_page,
             self.review_page,
             self.testing_page,
-            self.agents_page,
         ):
             self.stack.addWidget(page)
         self._pages = {
@@ -80,7 +96,6 @@ class MainWindow(QMainWindow):
             "projects": self.projects_page,
             "reviews": self.review_page,
             "testing": self.testing_page,
-            "agents": self.agents_page,
         }
 
         self._connect()
@@ -99,6 +114,9 @@ class MainWindow(QMainWindow):
         else:
             self.chat_page.new_chat()
         self.sidebar.set_active_nav("chat")
+        self.chat_page.apply_mode(self.ctx.task_mode(), announce=False)
+        self._sync_project_status()
+        QTimer.singleShot(0, self._start_mcp_autostart)
 
     # -- wiring -----------------------------------------------------------
 
@@ -110,22 +128,24 @@ class MainWindow(QMainWindow):
         self.sidebar.nav_requested.connect(self.show_page)
         self.sidebar.settings_requested.connect(lambda: self.open_settings("general"))
         self.sidebar.providers_requested.connect(lambda: self.open_settings("providers"))
+        self.sidebar.project_requested.connect(lambda: self.show_page("projects"))
 
         self.chat_page.conversations_changed.connect(self.refresh_conversations)
         self.chat_page.open_page_requested.connect(self.show_page)
+        self.chat_page.settings_requested.connect(self.open_settings)
         self.chat_page.folder_scan_requested.connect(self.attach_folder_path)
         self.chat_page.attach_folder_requested.connect(self.attach_folder)
         self.chat_page.browse_files_requested.connect(self.browse_files)
         self.chat_page.review_requested.connect(self.open_review)
         self.chat_page.testing_requested.connect(self.open_testing)
         self.chat_page.rescan_requested.connect(self.rescan_project)
-        self.chat_page.manage_agents_requested.connect(lambda: self.show_page("agents"))
         self.chat_page.rename_requested.connect(self.rename_current_conversation)
         self.chat_page.delete_requested.connect(self.delete_current_conversation)
+        self.chat_page.mode_changed.connect(self._mode_changed)
+        self.chat_page.activity_changed.connect(self._activity_changed)
 
         self.projects_page.project_added.connect(self._project_added)
         self.projects_page.projects_changed.connect(self._projects_changed)
-        self.agents_page.agents_changed.connect(self._agents_changed)
 
         QShortcut(QKeySequence("Ctrl+N"), self, activated=self.new_chat)
         QShortcut(QKeySequence("Ctrl+1"), self, activated=lambda: self.show_page("chat"))
@@ -147,10 +167,9 @@ class MainWindow(QMainWindow):
             self.review_page.refresh_projects()
         elif key == "testing":
             self.testing_page.refresh_projects()
-        elif key == "agents":
-            self.agents_page.reload()
         elif key == "chat":
             self.refresh_conversations()
+            self._sync_project_status()
             self.chat_page.composer.focus_input()
 
     def new_chat(self) -> None:
@@ -158,6 +177,7 @@ class MainWindow(QMainWindow):
         self.sidebar.set_active_nav("chat")
         self.chat_page.new_chat()
         self.refresh_conversations()
+        self._sync_project_status()
         self.statusBar().showMessage("New chat", 2500)
 
     def open_conversation(self, conversation_id: str) -> None:
@@ -165,6 +185,7 @@ class MainWindow(QMainWindow):
         self.sidebar.set_active_nav("chat")
         self.chat_page.open_conversation(conversation_id)
         self.sidebar.set_active_conversation(conversation_id)
+        self._sync_project_status()
 
     # -- settings ---------------------------------------------------------
 
@@ -172,7 +193,6 @@ class MainWindow(QMainWindow):
         if self.settings_window is None:
             window = SettingsWindow(self.ctx, self)
             window.providers_changed.connect(self._providers_changed)
-            window.agents_changed.connect(self._agents_changed)
             window.settings_changed.connect(self._settings_changed)
             window.appearance_changed.connect(self._appearance_changed)
             window.projects_changed.connect(self._projects_changed_from_settings)
@@ -277,6 +297,7 @@ class MainWindow(QMainWindow):
         self.review_page.set_project(project_id)
         self.testing_page.refresh_projects(project_id)
         self.testing_page.set_project(project_id)
+        self._sync_project_status()
         self.statusBar().showMessage("Project indexed", 3500)
 
     def _projects_changed(self) -> None:
@@ -289,10 +310,27 @@ class MainWindow(QMainWindow):
             self.projects_page.refresh_projects()
         self._update_providers()
 
+    def _start_mcp_autostart(self) -> None:
+        worker = MCPAutostartWorker(self.ctx, self)
+        self._mcp_autostart = worker
+        worker.done.connect(self._mcp_autostart_done)
+        worker.finished.connect(lambda: self._clear_mcp_autostart(worker))
+        worker.start()
+
+    def _mcp_autostart_done(self, ok: bool, message: str) -> None:
+        if not ok and message and "not enabled" not in message.lower():
+            self.statusBar().showMessage(f"MCP: {message}", 8000)
+
+    def _clear_mcp_autostart(self, worker: MCPAutostartWorker) -> None:
+        if self._mcp_autostart is worker:
+            self._mcp_autostart = None
+        worker.deleteLater()
+
     def _refresh_project_views(self) -> None:
         self.chat_page.refresh_projects()
         self.review_page.refresh_projects()
         self.testing_page.refresh_projects()
+        self._sync_project_status()
         if self.settings_window is not None:
             self.settings_window.git_page.reload_projects()
 
@@ -302,31 +340,41 @@ class MainWindow(QMainWindow):
             self.settings_window.git_page.reload_projects()
             self.settings_window.mcp_page.reload()
 
-    # -- providers and agents ---------------------------------------------
-
-    def _agents_changed(self) -> None:
-        self.chat_page.refresh_agents()
-        self.review_page.refresh_agents()
-        self.testing_page.refresh_agents()
-        self.agents_page.reload()
-        if self.settings_window is not None:
-            self.settings_window.agents_page.reload()
+    # -- providers, models and modes --------------------------------------
 
     def _providers_changed(self) -> None:
-        self.chat_page.refresh_agents()
-        self.review_page.refresh_agents()
-        self.testing_page.refresh_agents()
+        self.chat_page.refresh_models()
+        self.review_page.refresh_models()
+        self.testing_page.refresh_models()
         self._update_providers()
 
     def _settings_changed(self) -> None:
-        self.chat_page.refresh_agents()
-        self.review_page.refresh_agents()
-        self.testing_page.refresh_agents()
+        self.chat_page.refresh_models()
+        self.chat_page.apply_mode(self.ctx.task_mode(), announce=False)
+        self.review_page.refresh_models()
+        self.testing_page.refresh_models()
+
+    def _mode_changed(self, mode: str) -> None:
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            theme.apply_mode(app, mode)
+        self.sidebar.set_mode(mode)
+        self.ctx.set_task_mode(mode)
+
+    def _activity_changed(self, state: str, detail: str) -> None:
+        self.sidebar.set_activity(state, detail)
+        if state in {"ready", "error", "success", "stopped"}:
+            self.statusBar().showMessage(detail or "Ready", 4000)
 
     def _update_providers(self) -> None:
         providers = self.ctx.db.list_providers()
         enabled = [provider for provider in providers if provider.get("enabled")]
         self.sidebar.set_providers(len(enabled), len(providers))
+
+    def _sync_project_status(self) -> None:
+        project_id = self.chat_page.project_id
+        project = self.ctx.db.get_project(project_id) if project_id else None
+        self.sidebar.set_project(project)
 
     def _appearance_changed(self) -> None:
         if self.chat_page._worker is not None:
@@ -363,7 +411,10 @@ class MainWindow(QMainWindow):
             self.testing_page.shutdown()
             if self.settings_window is not None:
                 self.settings_window.mcp_page.shutdown()
-            self.ctx.mcp.stop()
+            worker = self._mcp_autostart
+            if worker is not None and worker.isRunning():
+                worker.wait(15_000)
+            self.ctx.mcp.close()
             if self.settings_window is not None:
                 self.settings_window.close()
             encoded = bytes(self.saveGeometry().toBase64()).decode("ascii")

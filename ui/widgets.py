@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 
 from . import theme
 from .icons import icon
+from .motion import PressFeedbackButton
 
 
 def label(text: str, role: str = "", wrap: bool = False) -> QLabel:
@@ -106,7 +107,7 @@ def round_button(
     size: int = 36,
     icon_color: str = "#FFFFFF",
 ) -> QPushButton:
-    button = QPushButton()
+    button = PressFeedbackButton()
     button.setProperty("variant", variant)
     button.setIcon(icon(icon_name, icon_color, 17))
     button.setIconSize(QSize(17, 17))

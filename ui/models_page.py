@@ -46,7 +46,8 @@ class ModelsPage(QWidget):
         layout.addWidget(
             muted(
                 "Models come from each provider's own models endpoint. Discovery calls that "
-                "endpoint once and caches the list locally; agents still choose their own model.",
+                "endpoint once and caches the list locally; choose one provider/model pair "
+                "to use across chat and review.",
                 wrap=True,
             )
         )

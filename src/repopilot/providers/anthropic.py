@@ -172,7 +172,7 @@ class AnthropicAdapter(ProviderAdapter):
         max_tokens: int | None = None,
     ) -> AsyncIterator[StreamChunk]:
         if not model:
-            raise ProviderError("No model is selected for this agent.", code="config")
+            raise ProviderError("No model is selected for this provider.", code="config")
         body: dict[str, Any] = {
             "model": model,
             "max_tokens": max_tokens or 4096,

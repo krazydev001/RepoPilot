@@ -1,7 +1,9 @@
 """Chat orchestration: persistence, context selection, provider streaming.
 
 The desktop edition emits structured events instead of HTTP SSE so a Qt worker
-thread can forward them to the interface. It imports no web framework.
+thread can forward them to the interface. It imports no web framework. A single
+selected provider/model pair handles every request; the active mode supplies the
+task instructions.
 """
 
 from __future__ import annotations
@@ -12,7 +14,7 @@ from typing import Any, AsyncIterator, Callable
 
 from .config import CONTEXT_CHARS
 from .db import Database
-from .defaults import compose_system_prompt
+from .defaults import DEFAULT_MODE, MODES, compose_system_prompt
 from .projects.context import ContextEngine
 from .providers.base import ProviderError, Usage
 from .providers.registry import get_adapter, key_is_optional
@@ -20,6 +22,8 @@ from .secrets_store import SecretStore, SecretStoreError
 
 HISTORY_MAX_MESSAGES = 24
 HISTORY_MAX_CHARS = 36_000
+DEFAULT_MAX_TOKENS = 4096
+DEFAULT_TEMPERATURE = 0.2
 
 
 @dataclass
@@ -98,8 +102,9 @@ class ChatService:
         *,
         content: str = "",
         attachments: list[dict[str, Any]] | None = None,
-        agent_id: str | None = None,
+        provider_id: str | None = None,
         model: str | None = None,
+        mode: str | None = None,
         project_id: str | None = None,
         regenerate: bool = False,
         edit_message_id: str | None = None,
@@ -115,29 +120,15 @@ class ChatService:
             yield ChatEvent("error", {"message": "Conversation not found.", "code": "not_found"})
             return
 
-        resolved_agent_id = agent_id or conversation.get("agent_id")
-        if not resolved_agent_id:
-            resolved_agent_id = self.db.get_setting("default_agent_id", "")
-        agent = self.db.get_agent(resolved_agent_id) if resolved_agent_id else None
-        if not agent:
-            yield ChatEvent(
-                "error",
-                {"message": "No agent is selected or the selected agent was deleted.", "code": "no_agent"},
-            )
-            return
-        if not agent.get("enabled"):
-            yield ChatEvent(
-                "error",
-                {"message": f"Agent “{agent['name']}” is disabled.", "code": "agent_disabled"},
-            )
-            return
-
-        provider = self.db.get_provider(agent.get("provider_id") or "")
+        resolved_provider_id = (
+            provider_id or conversation.get("provider_id") or self.db.get_setting("selected_provider_id", "")
+        )
+        provider = self.db.get_provider(str(resolved_provider_id)) if resolved_provider_id else None
         if not provider:
             yield ChatEvent(
                 "error",
                 {
-                    "message": "The agent has no provider. Choose a provider in Agent settings.",
+                    "message": "No AI provider is selected. Connect one in Settings → AI Providers.",
                     "code": "no_provider",
                 },
             )
@@ -148,7 +139,7 @@ class ChatService:
                 {
                     "message": (
                         f"Provider “{provider['name']}” is disconnected. Add a key and enable it "
-                        "in Provider Settings."
+                        "in Settings → AI Providers."
                     ),
                     "code": "provider_disabled",
                 },
@@ -156,7 +147,7 @@ class ChatService:
             return
 
         try:
-            api_key = self.secrets.get_key(provider["id"])
+            api_key = self.secrets.get_key(str(provider["id"]))
         except SecretStoreError as exc:
             yield ChatEvent("error", {"message": str(exc), "code": "secret_store_error"})
             return
@@ -164,31 +155,40 @@ class ChatService:
             yield ChatEvent(
                 "error",
                 {
-                    "message": f"No API key saved for {provider['name']}. Add one in Provider Settings.",
+                    "message": f"No API key saved for {provider['name']}. Add one in Settings → AI Providers.",
                     "code": "missing_key",
                 },
             )
             return
 
+        config = provider.get("config") or {}
         resolved_model = (
-            model or conversation.get("model_override") or agent.get("model") or ""
+            model
+            or conversation.get("model_override")
+            or self.db.get_setting("selected_model", "")
+            or config.get("default_model")
+            or ""
         ).strip()
         if not resolved_model:
             yield ChatEvent(
                 "error",
                 {
-                    "message": "No model is selected. Choose a model in the composer or Agent settings.",
+                    "message": "No model is selected. Choose one in the composer or discover models in Settings → Models.",
                     "code": "no_model",
                 },
             )
             return
+
+        resolved_mode = str(mode or conversation.get("mode") or self.db.get_setting("task_mode", DEFAULT_MODE) or DEFAULT_MODE)
+        if resolved_mode not in MODES:
+            resolved_mode = DEFAULT_MODE
 
         resolved_project_id = (
             project_id if project_id is not None else conversation.get("project_id")
         )
         project: dict[str, Any] | None = None
         if resolved_project_id:
-            project = self.db.get_project(resolved_project_id)
+            project = self.db.get_project(str(resolved_project_id))
             if not project:
                 yield ChatEvent(
                     "error",
@@ -198,7 +198,7 @@ class ChatService:
 
         # Resolve the user message and the working history.
         if edit_message_id:
-            target = self.db.get_message(edit_message_id)
+            target = self.db.get_message(str(edit_message_id))
             if (
                 not target
                 or target["conversation_id"] != conversation_id
@@ -211,7 +211,8 @@ class ChatService:
             new_content = content.strip()
             if not new_content:
                 yield ChatEvent(
-                    "error", {"message": "Edited message cannot be empty.", "code": "empty_message"}
+                    "error",
+                    {"message": "Edited message cannot be empty.", "code": "empty_message"},
                 )
                 return
             self.db.update_message(target["id"], content=new_content)
@@ -251,7 +252,10 @@ class ChatService:
                     },
                 )
 
-        updates: dict[str, Any] = {"agent_id": agent["id"]}
+        updates: dict[str, Any] = {
+            "provider_id": provider["id"],
+            "mode": resolved_mode,
+        }
         if resolved_project_id:
             updates["project_id"] = resolved_project_id
         if model:
@@ -262,7 +266,7 @@ class ChatService:
         context_bundle = await asyncio.to_thread(
             self.context.select, project, user_content, attachments, budget
         )
-        system = compose_system_prompt(agent)
+        system = compose_system_prompt(resolved_mode)
         if context_bundle["text"]:
             system += "\n\n" + context_bundle["text"]
         history = _history_for_model(self.db.list_messages(conversation_id))
@@ -272,9 +276,9 @@ class ChatService:
             "meta",
             {
                 "conversation_id": conversation_id,
-                "agent": {"id": agent["id"], "name": agent["name"], "type": agent.get("agent_type")},
                 "provider": {"id": provider["id"], "name": provider["name"], "kind": provider["kind"]},
                 "model": resolved_model,
+                "mode": resolved_mode,
                 "project": (
                     {"id": project["id"], "name": project["name"]} if project else None
                 ),
@@ -300,8 +304,7 @@ class ChatService:
                 "provider_id": provider["id"],
                 "provider_name": provider["name"],
                 "model": resolved_model,
-                "agent_id": agent["id"],
-                "agent_name": agent["name"],
+                "mode": resolved_mode,
                 "usage": usage.as_dict() if usage else None,
                 "stopped": stopped_flag,
                 "context_files": context_bundle["files"],
@@ -312,13 +315,15 @@ class ChatService:
                 conversation_id, "assistant", assistant_content, meta=meta
             )
 
+        max_tokens = config.get("max_tokens", DEFAULT_MAX_TOKENS)
+        temperature = config.get("temperature", DEFAULT_TEMPERATURE)
         try:
             async for chunk in adapter.stream_chat(
                 model=resolved_model,
                 messages=history,
                 system=system,
-                temperature=agent.get("temperature"),
-                max_tokens=agent.get("max_tokens"),
+                temperature=temperature,
+                max_tokens=max_tokens,
             ):
                 if stopped():
                     break

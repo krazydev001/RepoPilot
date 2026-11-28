@@ -39,25 +39,18 @@ def make_service(tmp_path, monkeypatch, adapter: FakeAdapter, key: str | None = 
             "kind": "openai",
             "base_url": "http://127.0.0.1:9/v1",
             "enabled": True,
-            "config": {},
+            "config": {
+                "default_model": "test-model",
+                "temperature": 0.1,
+                "max_tokens": 512,
+            },
         }
     )
-    agent = db.create_agent(
-        {
-            "name": "Test agent",
-            "provider_id": provider["id"],
-            "model": "test-model",
-            "agent_type": "coding",
-            "tools": ["chat"],
-            "permissions": {"project_read": True},
-            "temperature": 0.1,
-            "max_tokens": 512,
-        }
-    )
-    conversation = db.create_conversation("New chat", agent_id=agent["id"])
+    db.set_selected_model(provider["id"], "test-model")
+    conversation = db.create_conversation("New chat", provider_id=provider["id"])
     monkeypatch.setattr("repopilot.chat.get_adapter", lambda provider, api_key: adapter)
     service = ChatService(db, FakeSecrets(key))
-    return service, db, agent, conversation
+    return service, db, provider, conversation
 
 
 def collect(service, conversation_id, **kwargs):
@@ -69,14 +62,15 @@ def collect(service, conversation_id, **kwargs):
 
 def test_stream_persists_messages_and_metadata(tmp_path, monkeypatch):
     adapter = FakeAdapter()
-    service, db, agent, conversation = make_service(tmp_path, monkeypatch, adapter)
+    service, db, provider, conversation = make_service(tmp_path, monkeypatch, adapter)
 
     events = collect(
         service,
         conversation["id"],
         content="Explain the project",
-        agent_id=agent["id"],
+        provider_id=provider["id"],
         model="test-model",
+        mode="research",
     )
     types = [event.type for event in events]
     assert "meta" in types and "delta" in types and "done" in types
@@ -87,17 +81,26 @@ def test_stream_persists_messages_and_metadata(tmp_path, monkeypatch):
     assert [message["role"] for message in messages] == ["user", "assistant"]
     assert messages[1]["content"] == "Hello world"
     assert messages[1]["meta"]["model"] == "test-model"
+    assert messages[1]["meta"]["provider_name"] == "Test provider"
+    assert messages[1]["meta"]["mode"] == "research"
     assert db.get_conversation(conversation["id"])["title"] == "Explain the project"
     assert adapter.last_kwargs["system"]
+    assert "Investigate" in adapter.last_kwargs["system"]
+    assert "## Findings" in adapter.last_kwargs["system"]
+    assert "## Verification" in adapter.last_kwargs["system"]
     assert adapter.last_kwargs["temperature"] == 0.1
 
 
 def test_stream_reports_provider_errors_and_keeps_partial_text(tmp_path, monkeypatch):
     adapter = FakeAdapter(chunks=("Partial ",), error="rate limited")
-    service, db, agent, conversation = make_service(tmp_path, monkeypatch, adapter)
+    service, db, provider, conversation = make_service(tmp_path, monkeypatch, adapter)
 
     events = collect(
-        service, conversation["id"], content="Review this", agent_id=agent["id"], model="test-model"
+        service,
+        conversation["id"],
+        content="Review this",
+        provider_id=provider["id"],
+        model="test-model",
     )
     error = next(event for event in events if event.type == "error")
     assert error.data["code"] == "api_error"
@@ -110,7 +113,7 @@ def test_stream_reports_provider_errors_and_keeps_partial_text(tmp_path, monkeyp
 
 def test_stop_saves_partial_response_with_stopped_flag(tmp_path, monkeypatch):
     adapter = FakeAdapter(chunks=("One ", "Two ", "Three "))
-    service, db, agent, conversation = make_service(tmp_path, monkeypatch, adapter)
+    service, db, provider, conversation = make_service(tmp_path, monkeypatch, adapter)
 
     state = {"count": 0}
 
@@ -122,7 +125,7 @@ def test_stop_saves_partial_response_with_stopped_flag(tmp_path, monkeypatch):
         service,
         conversation["id"],
         content="Long answer",
-        agent_id=agent["id"],
+        provider_id=provider["id"],
         model="test-model",
         should_stop=should_stop,
     )
@@ -133,9 +136,15 @@ def test_stop_saves_partial_response_with_stopped_flag(tmp_path, monkeypatch):
 
 def test_validation_errors_are_reported(tmp_path, monkeypatch):
     adapter = FakeAdapter()
-    service, db, agent, conversation = make_service(tmp_path, monkeypatch, adapter)
+    service, db, provider, conversation = make_service(tmp_path, monkeypatch, adapter)
 
-    events = collect(service, conversation["id"], content="", agent_id=agent["id"], model="test-model")
+    events = collect(
+        service,
+        conversation["id"],
+        content="",
+        provider_id=provider["id"],
+        model="test-model",
+    )
     assert [event.type for event in events] == ["error"]
     assert events[0].data["code"] == "empty_message"
 
@@ -145,30 +154,59 @@ def test_validation_errors_are_reported(tmp_path, monkeypatch):
 
 def test_missing_provider_key_is_reported(tmp_path, monkeypatch):
     adapter = FakeAdapter()
-    service, db, agent, conversation = make_service(tmp_path, monkeypatch, adapter, key=None)
-    events = collect(service, conversation["id"], content="Hi", agent_id=agent["id"], model="test-model")
+    service, db, provider, conversation = make_service(tmp_path, monkeypatch, adapter, key=None)
+    events = collect(
+        service,
+        conversation["id"],
+        content="Hi",
+        provider_id=provider["id"],
+        model="test-model",
+    )
     assert events[0].type == "error"
     assert events[0].data["code"] == "missing_key"
 
 
 def test_model_override_is_persisted_per_conversation(tmp_path, monkeypatch):
     adapter = FakeAdapter()
-    service, db, agent, conversation = make_service(tmp_path, monkeypatch, adapter)
-    collect(service, conversation["id"], content="Hi", agent_id=agent["id"], model="override-model")
+    service, db, provider, conversation = make_service(tmp_path, monkeypatch, adapter)
+    collect(
+        service,
+        conversation["id"],
+        content="Hi",
+        provider_id=provider["id"],
+        model="override-model",
+    )
     assert db.get_conversation(conversation["id"])["model_override"] == "override-model"
 
-    events = collect(service, conversation["id"], content="Again", agent_id=agent["id"])
+    events = collect(
+        service,
+        conversation["id"],
+        content="Again",
+        provider_id=provider["id"],
+    )
     assert adapter.last_kwargs["model"] == "override-model"
     assert events[-1].type == "done"
 
 
 def test_regenerate_replaces_the_last_answer(tmp_path, monkeypatch):
     adapter = FakeAdapter(chunks=("First answer",))
-    service, db, agent, conversation = make_service(tmp_path, monkeypatch, adapter)
-    collect(service, conversation["id"], content="Question", agent_id=agent["id"], model="test-model")
+    service, db, provider, conversation = make_service(tmp_path, monkeypatch, adapter)
+    collect(
+        service,
+        conversation["id"],
+        content="Question",
+        provider_id=provider["id"],
+        model="test-model",
+    )
 
     adapter.chunks = ("Second answer",)
-    events = collect(service, conversation["id"], regenerate=True, agent_id=agent["id"], model="test-model")
+    events = collect(
+        service,
+        conversation["id"],
+        regenerate=True,
+        provider_id=provider["id"],
+        model="test-model",
+    )
     assert events[-1].data["content"] == "Second answer"
     messages = db.list_messages(conversation["id"])
     assert [message["role"] for message in messages] == ["user", "assistant"]
