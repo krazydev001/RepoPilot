@@ -34,7 +34,7 @@ def faint(text: str = "") -> QLabel:
 
 
 def section(text: str) -> QLabel:
-    return label(text.upper(), "section")
+    return label(text, "section")
 
 
 def badge(text: str) -> QLabel:

@@ -6,7 +6,7 @@ import json
 from typing import Any
 
 from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QGuiApplication, QPixmap
+from PySide6.QtGui import QDesktopServices, QFontMetrics, QGuiApplication, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -116,6 +116,7 @@ class MCPPage(QWidget):
         self._connector_dots: dict[str, QLabel] = {}
         self._connector_buttons: dict[str, dict[str, object]] = {}
         self._busy = False
+        self._cli_path = ""
         self._approval_signature: tuple[str, ...] | None = None
         self._local_signature: tuple[Any, ...] | None = None
 
@@ -182,6 +183,22 @@ class MCPPage(QWidget):
         controls.addWidget(self.copy_button)
         controls.addStretch(1)
         status_layout.addLayout(controls)
+
+        setup = QHBoxLayout()
+        setup.setSpacing(8)
+        setup.addWidget(muted("OpenCode CLI", wrap=False))
+        self.cli_dot = dot(theme.MUTED, 7)
+        setup.addWidget(self.cli_dot)
+        self.cli_value = label("Checking installed CLI…", "faint")
+        self.cli_value.setStyleSheet(
+            "font-family: 'Cascadia Code', 'Consolas', monospace; font-size: 8pt;"
+        )
+        setup.addWidget(self.cli_value, 1)
+        self.copy_cli_button = ghost_button("Copy path", "copy")
+        self.copy_cli_button.setToolTip("Copy the CLI path used by the connector check")
+        self.copy_cli_button.clicked.connect(self._copy_cli_path)
+        setup.addWidget(self.copy_cli_button)
+        status_layout.addLayout(setup)
 
         form = QHBoxLayout()
         form.setSpacing(8)
@@ -709,6 +726,7 @@ class MCPPage(QWidget):
         self.port_spin.setValue(self.ctx.mcp.port())
         self.port_spin.blockSignals(False)
         self._refresh_status()
+        self._refresh_client_setup()
         self._refresh_connectors()
         self._refresh_projects(service)
         self._refresh_approvals()
@@ -716,6 +734,25 @@ class MCPPage(QWidget):
         self._refresh_config()
         self._refresh_clients()
         self._refresh_local_apps()
+
+    def _refresh_client_setup(self) -> None:
+        detector = getattr(self.ctx.mcp, "opencode_cli_path", None)
+        path = str(detector()) if callable(detector) else "opencode"
+        self._cli_path = path
+        found = path != "opencode"
+        color = theme.SUCCESS if found else theme.WARNING
+        self.cli_dot.setStyleSheet(f"background-color: {color}; border-radius: 4px;")
+        self.cli_value.setToolTip(path)
+        text = f"Detected · {path}" if found else "Not detected — using opencode from PATH"
+        metrics = QFontMetrics(self.cli_value.font())
+        self.cli_value.setText(metrics.elidedText(text, Qt.TextElideMode.ElideMiddle, 520))
+        self.copy_cli_button.setEnabled(found)
+
+    def _copy_cli_path(self) -> None:
+        if not self._cli_path:
+            return
+        QGuiApplication.clipboard().setText(self._cli_path)
+        toast_message(self, "Copied OpenCode CLI path")
 
     def _refresh_status(self) -> None:
         status = self.ctx.mcp.status()

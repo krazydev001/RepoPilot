@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -172,6 +173,41 @@ def client_config(client: str, transport: str, port: int) -> str:
     raise ValueError(f"Unknown MCP client: {client}")
 
 
+def _opencode_cli() -> str:
+    """Find the installed OpenCode CLI without asking the user to edit PATH."""
+
+    from_path = shutil.which("opencode")
+    if from_path:
+        return from_path
+
+    bases = [
+        Path(value).expanduser()
+        for value in (os.environ.get("LOCALAPPDATA"), os.environ.get("APPDATA"))
+        if value
+    ]
+    roots: list[Path] = list(bases)
+    roots.extend(base / "Programs" / "ai.opencode.desktop" / "resources" for base in bases)
+    roots.extend((Path.home() / ".local" / "bin", Path.home() / ".opencode" / "bin"))
+    names = ("opencode-cli.exe", "opencode.exe", "opencode-cli", "opencode")
+    for root in roots:
+        for name in names:
+            candidate = root / name
+            if candidate.is_file():
+                return str(candidate)
+    return "opencode"
+
+
+def _preflight_command_usable(preflight: dict[str, Any]) -> bool:
+    """Keep a manually configured CLI path, but never keep a stale one."""
+
+    command = preflight.get("command") if isinstance(preflight, dict) else None
+    if not isinstance(command, list) or not command:
+        return False
+    target = os.path.expandvars(str(command[0]))
+    path = Path(target).expanduser()
+    return path.is_file() or shutil.which(target) is not None
+
+
 def _opencode_preflight() -> dict[str, Any]:
     """Declarative prerequisite check; no RepoPilot code names the CLI internals."""
 
@@ -181,7 +217,7 @@ def _opencode_preflight() -> dict[str, Any]:
         else "~/.local/share/opencode/opencode.db"
     )
     return {
-        "command": ["opencode", "--version"],
+        "command": [_opencode_cli(), "--version"],
         "version_prefix": "1.",
         "database": database,
         "required_tables_any": ["session"],
@@ -221,6 +257,11 @@ class MCPManager:
     def port(self) -> int:
         raw = self.db.get_setting("mcp_http_port", str(MCP_DEFAULT_PORT))
         return int(raw) if valid_mcp_port(raw) else MCP_DEFAULT_PORT
+
+    def opencode_cli_path(self) -> str:
+        """Return the CLI path used by the OpenCode connector preflight."""
+
+        return _opencode_cli()
 
     def set_enabled(self, enabled: bool) -> None:
         self.db.set_settings({"mcp_enabled": "1" if enabled else "0"})
@@ -320,7 +361,22 @@ class MCPManager:
         return configs
 
     def _sync_connectors(self) -> None:
+        # Persisted connector settings are user settings. Refresh transport details,
+        # but keep choices such as auto-reconnect and a working CLI override.
+        existing = {config.key: config for config in self.connections.configs()}
         for config in self._builtin_configs():
+            old = existing.get(config.key)
+            if old is not None:
+                config.enabled = old.enabled
+                config.auto_reconnect = old.auto_reconnect
+                if old.headers:
+                    config.headers = dict(old.headers)
+                if old.env:
+                    config.env = dict(old.env)
+                custom = old.preflight.get("command") if isinstance(old.preflight, dict) else None
+                if config.preflight and custom and _preflight_command_usable(old.preflight):
+                    config.preflight = dict(config.preflight)
+                    config.preflight["command"] = list(custom)
             self.connections.register(config)
 
     def _disconnect_all(self, reason: str) -> None:

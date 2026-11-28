@@ -124,6 +124,11 @@ preflight detects a 1.x CLI and a v2-shaped database, marks only that connector
 as failed, and explains how to install a matching CLI version or give the CLI a
 separate data directory. Other connectors continue working.
 
+RepoPilot discovers the installed OpenCode CLI automatically (including the
+OpenCode desktop app's `opencode-cli.exe`), so the connector works without a
+PATH alias. The detected path is shown in **Settings → MCP Server** and a valid
+manual override is preserved across restarts.
+
 ## Client configuration
 
 The **Supported clients** section has a copy button for every client and both

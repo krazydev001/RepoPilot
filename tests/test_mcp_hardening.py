@@ -237,3 +237,53 @@ def _free_port() -> int:
 # Imported inside functions to avoid hard import-time deps in test collection.
 from repopilot.db import Database  # noqa: E402
 from repopilot.projects.indexer import ProjectIndexer  # noqa: E402
+
+
+def test_opencode_preflight_finds_cli_without_path_alias(tmp_path, monkeypatch):
+    """The connector must discover the installed CLI instead of requiring PATH edits."""
+
+    from repopilot.mcp import manager as manager_module
+
+    fake_cli = tmp_path / "opencode-cli.exe"
+    fake_cli.write_text("", encoding="utf-8")
+    monkeypatch.setattr(
+        manager_module.shutil,
+        "which",
+        lambda name: str(fake_cli) if name == "opencode" else None,
+    )
+
+    assert manager_module._opencode_cli() == str(fake_cli)
+    assert manager_module._opencode_preflight()["command"] == [str(fake_cli), "--version"]
+
+
+def test_sync_connectors_preserves_working_cli_override(tmp_path, monkeypatch):
+    """Restarting the app must not overwrite a valid user-selected CLI path."""
+
+    from repopilot.db import create_database
+    from repopilot.mcp import manager as manager_module
+
+    fake_cli = tmp_path / "custom-opencode.exe"
+    fake_cli.write_text("", encoding="utf-8")
+    monkeypatch.setattr(manager_module.shutil, "which", lambda name: None)
+    monkeypatch.setattr(manager_module, "_opencode_cli", lambda: "opencode")
+
+    db_path = tmp_path / "repopilot.db"
+    create_database(db_path)
+    db = Database(db_path)
+    manager = manager_module.MCPManager(db)
+    manager.close()
+
+    stored = json.loads(db.get_setting("mcp_connector_configs", "[]"))
+    for item in stored:
+        if item["key"] == "opencode":
+            item["preflight"]["command"] = [str(fake_cli), "--version"]
+            item["auto_reconnect"] = True
+    db.set_settings({"mcp_connector_configs": json.dumps(stored)})
+
+    manager = manager_module.MCPManager(db)
+    try:
+        config = next(c for c in manager.connector_configs() if c["key"] == "opencode")
+        assert config["preflight"]["command"] == [str(fake_cli), "--version"]
+        assert config["auto_reconnect"] is True
+    finally:
+        manager.close()

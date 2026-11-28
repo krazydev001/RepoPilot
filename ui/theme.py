@@ -222,6 +222,65 @@ QFrame#ConnectorRow {
     border: 1px solid {BORDER};
     border-radius: 12px;
 }
+
+/* Settings: a quiet rail and a single context strip keep navigation legible. */
+QWidget#SettingsRail {
+    background-color: {SURFACE_RAISED};
+    border-right: 1px solid {BORDER};
+}
+QLabel#SettingsBrand { color: {TEXT}; font-size: 11pt; font-weight: 700; letter-spacing: -0.1px; }
+QLabel#SettingsBrandSub { color: {FAINT}; font-size: 8pt; }
+QLabel#SettingsFooter { color: {FAINT}; font-size: 8pt; line-height: 130%; }
+QLineEdit#SettingsSearch {
+    background-color: {INPUT_BG};
+    border: 1px solid {INPUT_BORDER};
+    border-radius: 8px;
+    padding: 7px 10px;
+    color: {TEXT};
+}
+QLineEdit#SettingsSearch:focus { border-color: __ACCENT__; }
+QListWidget#SettingsNav::item:disabled {
+    color: {FAINT};
+    font-size: 8pt;
+    font-weight: 600;
+    padding: 8px 10px 2px 10px;
+    background: transparent;
+}
+QListWidget#SettingsNav::item {
+    padding: 9px 11px;
+    border-radius: 8px;
+    border-left: 3px solid transparent;
+    margin: 1px 2px;
+    color: {MUTED};
+}
+QListWidget#SettingsNav::item:hover { background-color: {HOVER}; color: {TEXT}; }
+QListWidget#SettingsNav::item:selected {
+    background-color: {SELECTED_STRONG};
+    color: {TEXT};
+    border-left: 3px solid __ACCENT__;
+}
+QFrame#SettingsContextBar {
+    background-color: {SURFACE};
+    border-bottom: 1px solid {BORDER};
+}
+QLabel#SettingsBreadcrumb { color: {FAINT}; font-size: 9pt; }
+QLabel#SettingsCurrent { color: {TEXT}; font-size: 9pt; font-weight: 600; }
+QLabel#SettingsStatusChip {
+    background-color: {CHIP_BG};
+    border: 1px solid {CHIP_BORDER};
+    border-radius: 7px;
+    padding: 3px 8px;
+    color: {MUTED};
+    font-size: 8pt;
+}
+QPushButton#SettingsClose {
+    background: transparent;
+    border: none;
+    color: {MUTED};
+}
+QPushButton#SettingsClose:hover { color: {TEXT}; background-color: {HOVER}; }
+QScrollArea#SettingsScroll { background-color: {BACKGROUND}; }
+
 QPushButton#ProviderButton {
     padding: 0;
     text-align: left;
@@ -442,7 +501,7 @@ QLabel[role="muted"] { color: {MUTED}; }
 QLabel[role="faint"] { color: {FAINT}; }
 QLabel[role="title"] { font-size: 19pt; font-weight: 700; letter-spacing: -0.3px; }
 QLabel[role="subtitle"] { font-size: 11pt; font-weight: 600; }
-QLabel[role="section"] { font-size: 8pt; font-weight: 600; color: {SECTION}; letter-spacing: 0.9px; }
+QLabel[role="section"] { font-size: 9pt; font-weight: 600; color: {SECTION}; letter-spacing: 0.2px; }
 QLabel[role="badge"] {
     background-color: {CHIP_BG};
     border: 1px solid {CHIP_BORDER};
