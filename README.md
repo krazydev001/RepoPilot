@@ -9,11 +9,12 @@ RepoPilot is local-first: the database, project index and conversations stay on
 your machine, and provider API keys live in the **Windows Credential Manager** —
 never in SQLite, source files, logs or the interface.
 
-The interface is deliberately chat-first: a quiet, collapsible sidebar, a
-near-black conversation canvas, a floating rounded composer and a mode-aware
-accent (calm blue for Research, neutral violet for Manual, subtle orange for
-Autonomous). Advanced tools live in their own pages and in a single settings
-window, not on the chat screen.
+The interface is deliberately chat-first: a quiet, collapsible sidebar, an
+open conversation canvas, a floating rounded composer and a mode-aware accent
+(calm blue for Research, neutral violet for Manual, subtle orange for
+Autonomous). It ships in a light appearance and switches to dark from the
+sidebar toggle; the choice is remembered. Advanced tools live in their own pages
+and in a single settings window, not on the chat screen.
 
 ## Stack
 
@@ -58,6 +59,16 @@ python main.py
 creates `.repopilot/repopilot.db` next to the project and seeds the supported
 provider definitions and settings. Set `REPOPILOT_DATA_DIR` to use another
 data folder.
+
+Create or reset the database without opening the interface (an existing file is
+renamed to a timestamped backup first):
+
+```bash
+python main.py --create-db
+python -m repopilot --create-db D:/data/repopilot.db
+```
+
+The same action is in Settings → General → Storage → *Create database*.
 
 ## First run
 
@@ -123,10 +134,11 @@ data folder.
   revocable), loopback-only HTTP, generated Python and C# client examples, and
   connection status. See [docs/MCP.md](docs/MCP.md).
 - **Settings**: one window with AI Providers, Models (cached catalogue and provider
-  default), Appearance (RepoPilot purple or ChatGPT green accent, text size), MCP
-  Server (server controls, tools, authorized projects, test approvals, client
-  configuration and audit log), General (context budget, review file limit, test
-  timeout, ignored folders and files, default mode, storage diagnostics), Git
+  default), Appearance (light or dark, six accents, text size, background glow,
+  reduced motion, sidebar start state), MCP Server (server controls, tools,
+  authorized projects, test approvals, client configuration and audit log),
+  General (context budget, review file limit, test timeout, ignored folders and
+  files, default mode, storage diagnostics and database creation), Git
   Integration (repository diagnostics) and Project Settings (attach, rename,
   rescan, remove).
 
@@ -175,7 +187,7 @@ RepoPilot/
 │   ├── file_viewer.py
 │   ├── settings_page.py      # general settings
 │   ├── icons.py              # Lucide-style SVG icon set
-│   ├── theme.py              # dark palette, typography, mode accents, stylesheet
+│   ├── theme.py              # light and dark palettes, typography, accents, stylesheet
 │   ├── markdown.py           # Markdown → Qt rich text
 │   ├── highlighter.py        # Qt syntax highlighter
 │   └── workers.py            # QThread helpers

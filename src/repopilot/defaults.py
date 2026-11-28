@@ -233,7 +233,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "selected_provider_id": "",
     "selected_model": "",
     "task_mode": DEFAULT_MODE,
-    "theme": "dark",
+    "theme_mode": "light",
     "confirm_test_runs": "true",
     "auto_scan": "true",
     "mcp_enabled": "0",

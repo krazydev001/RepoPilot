@@ -563,6 +563,62 @@ def _check_header(path: Path) -> None:
         )
 
 
+def create_database(path: str | Path, *, backup_existing: bool = True) -> dict[str, Any]:
+    """Create a fresh RepoPilot database at ``path`` and seed it.
+
+    An existing database is never deleted: it is renamed to
+    ``<name>-backup-<timestamp>.db`` (together with its WAL files) before the new
+    one is written, and the backup path is returned. Pass
+    ``backup_existing=False`` to refuse instead of replacing a database.
+    """
+
+    target = Path(path).expanduser()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    _check_header(target)
+    backup: Path | None = None
+    if target.exists() and target.stat().st_size > 0:
+        if not backup_existing:
+            raise DatabaseInitializationError(
+                target,
+                "A database already exists at this path.",
+                suggestion="Choose another path, or let RepoPilot back it up first.",
+            )
+        backup = _backup_path(target)
+        target.replace(backup)
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(str(target) + suffix)
+            if sidecar.exists():
+                sidecar.replace(Path(str(backup) + suffix))
+
+    database = Database(target)
+    with closing(database.connect()) as connection:
+        tables = _tables(connection)
+        version = _user_version(connection)
+        providers = int(connection.execute("SELECT COUNT(*) FROM providers").fetchone()[0])
+    return {
+        "path": str(target),
+        "backup": str(backup) if backup else "",
+        "schema_version": version,
+        "tables": sorted(tables),
+        "providers": providers,
+        "size_bytes": int(target.stat().st_size),
+    }
+
+
+def _backup_path(path: Path) -> Path:
+    """Return a backup file name that does not collide with an existing file."""
+
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    candidate = path.with_name(f"{path.stem}-backup-{stamp}{path.suffix}")
+    counter = 1
+    while candidate.exists():
+        candidate = path.with_name(
+            f"{path.stem}-backup-{stamp}-{counter}{path.suffix}"
+        )
+        counter += 1
+    return candidate
+
+
 class Database:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)

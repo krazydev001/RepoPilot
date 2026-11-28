@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from repopilot.config import DATA_DIR, DB_PATH, ensure_dirs
+from repopilot.db import DatabaseInitializationError, create_database
 from repopilot.defaults import DEFAULT_MODE, MODE_LABELS, MODES
 
 from .context import AppContext
@@ -94,8 +95,21 @@ class SettingsPage(QWidget):
         self.open_folder_button = ghost_button("Open data folder")
         self.open_folder_button.clicked.connect(self.open_data_folder)
         storage_row.addWidget(self.open_folder_button)
+        self.create_db_button = ghost_button("Create database")
+        self.create_db_button.setToolTip(
+            "Create a fresh local database; an existing one is kept as a backup"
+        )
+        self.create_db_button.clicked.connect(self.create_database)
+        storage_row.addWidget(self.create_db_button)
         storage_row.addStretch(1)
         storage_layout.addLayout(storage_row)
+        storage_layout.addWidget(
+            muted(
+                "Creating a database never deletes the current one: it is renamed "
+                "with a timestamp next to the new file. Restart RepoPilot afterwards.",
+                wrap=True,
+            )
+        )
         layout.addWidget(storage)
 
         layout.addWidget(divider())
@@ -124,10 +138,54 @@ class SettingsPage(QWidget):
 
         version_row = self.ctx.db.query_one("PRAGMA user_version")
         version = (version_row or {}).get("user_version", "?")
+        size = DB_PATH.stat().st_size if DB_PATH.exists() else 0
         self.storage_label.setText(
             f"Data folder: {DATA_DIR}\n"
-            f"Database: {DB_PATH} · schema v{version} · {self.ctx.secret_backend()}"
+            f"Database: {DB_PATH} · schema v{version} · {self._human_size(size)} · "
+            f"{self.ctx.secret_backend()}"
         )
+
+    @staticmethod
+    def _human_size(size: int) -> str:
+        value = float(max(0, int(size)))
+        for unit in ("B", "KB", "MB", "GB"):
+            if value < 1024 or unit == "GB":
+                return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+            value /= 1024
+        return f"{value:.1f} GB"
+
+    def create_database(self) -> None:
+        """Create a fresh database, keeping the current one as a backup."""
+
+        exists = DB_PATH.exists() and DB_PATH.stat().st_size > 0
+        if exists:
+            answer = QMessageBox.question(
+                self,
+                "Create a new database",
+                "RepoPilot will rename the current database to a timestamped backup "
+                f"in {DB_PATH.parent} and create an empty one in its place.\n\n"
+                "Conversations, projects, settings and MCP approvals start empty. "
+                "API keys stay in the Windows Credential Manager.",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        try:
+            result = create_database(DB_PATH)
+        except DatabaseInitializationError as exc:
+            QMessageBox.critical(self, "Could not create the database", str(exc))
+            return
+        lines = [
+            "Database created.",
+            "",
+            f"File: {result['path']}",
+            f"Schema: v{result['schema_version']} · {len(result['tables'])} tables · "
+            f"{result['providers']} providers seeded",
+        ]
+        if result["backup"]:
+            lines += ["", f"Previous database kept as: {result['backup']}"]
+        lines += ["", "Restart RepoPilot to work with the new database."]
+        QMessageBox.information(self, "Database created", "\n".join(lines))
+        self.reload()
 
     def save(self) -> None:
         values: dict[str, Any] = {
