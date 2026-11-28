@@ -9,6 +9,11 @@ RepoPilot is local-first: the database, project index and conversations stay on
 your machine, and provider API keys live in the **Windows Credential Manager** —
 never in SQLite, source files, logs or the interface.
 
+RepoPilot runs as a single desktop application on Windows, with no web server or
+browser dashboard to manage. You attach a project folder, choose a provider and
+model, and the app indexes the files locally before sending only the relevant
+excerpts to the model.
+
 The interface is deliberately chat-first: a quiet, collapsible sidebar, an
 open conversation canvas, a floating rounded composer and a mode-aware accent
 (calm blue for Research, neutral violet for Manual, subtle orange for
