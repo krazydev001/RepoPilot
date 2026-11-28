@@ -130,8 +130,9 @@ The same action is in Settings → General → Storage → *Create database*.
   confirmation-gated pull/push. RepoPilot never force-pushes or resets your work.
 - **MCP server**: run RepoPilot as an official Model Context Protocol server over
   STDIO or loopback Streamable HTTP. Nine project tools are available to Claude
-  Code, Cursor, Codex, OpenCode and Kilo Code, restricted to projects a human
-  authorizes. The HTTP server is started automatically, health-checked with a
+  Code, Cursor, Codex, OpenCode and Kilo Code. Every attached project is available
+  automatically — no authorization button — and when only one project is attached
+  clients can omit `project_id`. The HTTP server is started automatically, health-checked with a
   real MCP handshake and restarted if it exits; it stays available when the
   desktop window closes until you use **Stop server**. All connectors share one
   connection/recovery manager with isolated status, bounded retries and real tool
@@ -146,7 +147,7 @@ The same action is in Settings → General → Storage → *Create database*.
   client examples, and connection status. See [docs/MCP.md](docs/MCP.md).
 - **Settings**: one window with searchable, grouped navigation and a live MCP
   status bar. Categories: AI Providers, Models (cached catalogue and provider
-  default), MCP Server (server controls, detected CLI path, tools, authorized
+  default), MCP Server (server controls, detected CLI path, tools, auto-available
   projects, one-click connect prompts copied for every provider, test approvals,
   client configuration and audit log), Git Integration
   (repository diagnostics), Projects (attach, rename, rescan, remove), Appearance
@@ -221,8 +222,8 @@ RepoPilot/
 - Commits are blocked when a secret-looking file or credential value is staged.
 - Test commands require explicit approval in a dialog that shows the exact command;
   they run with normal user rights, never elevated.
-- MCP project tools only accept explicitly authorized RepoPilot projects, read
-  only indexed files, and never expose provider keys. The loopback Streamable HTTP
+- MCP project tools only accept projects attached in RepoPilot, read only indexed
+  files, and never expose provider keys. The loopback Streamable HTTP
   endpoint has no authentication and must not be exposed through a tunnel.
 - Push requires confirmation; there is no force-push or reset operation.
 

@@ -73,12 +73,45 @@ def test_project_access_is_authorized_and_guarded(tmp_path):
     other_root.mkdir()
     (other_root / "x.py").write_text("x = 1\n", encoding="utf-8")
     other = ProjectIndexer(db).scan(str(other_root))
+    # Attaching a project authorizes it automatically; no button is involved.
+    assert service.project_info(other["id"])["project"]["id"] == other["id"]
     with pytest.raises(MCPAuthorizationError):
-        service.project_info(other["id"])
+        service.project_info("not-attached")
 
     db.set_settings({"mcp_enabled": "0"})
     with pytest.raises(MCPDisabledError):
         service.project_info(project["id"])
+
+
+def test_allowed_project_ids_auto_sync_from_attached_projects(tmp_path):
+    db, project = make_project(tmp_path)
+    service = MCPService(db)
+    db.set_settings({"mcp_allowed_project_ids": ""})
+
+    assert service.allowed_project_ids() == {project["id"]}
+    assert db.get_setting("mcp_allowed_project_ids", "") == project["id"]
+
+
+def test_blank_project_id_selects_only_attached_project(tmp_path):
+    db, project = make_project(tmp_path)
+
+    info = MCPService(db).project_info("")
+
+    assert info["project"]["id"] == project["id"]
+
+
+def test_blank_project_id_requires_choice_with_multiple_projects(tmp_path):
+    db, project = make_project(tmp_path)
+    other_root = tmp_path / "other"
+    other_root.mkdir()
+    (other_root / "x.py").write_text("x = 1\n", encoding="utf-8")
+    other = ProjectIndexer(db).scan(str(other_root))
+    service = MCPService(db)
+
+    with pytest.raises(MCPToolError) as exc:
+        service.project_info("")
+    assert exc.value.code == "project_required"
+    assert service.project_info(other["id"])["project"]["id"] == other["id"]
 
 
 def test_search_and_static_tools(tmp_path):

@@ -1,7 +1,7 @@
 # RepoPilot MCP Server
 
 RepoPilot can run as a real [Model Context Protocol](https://modelcontextprotocol.io/)
-server. External coding agents can inspect an authorized RepoPilot project,
+server. External coding agents can inspect projects attached in RepoPilot,
 search and read its indexed files, run a static review, inspect Git status and
 request an approved test run.
 
@@ -13,8 +13,10 @@ HTTP endpoints with MCP-shaped names.
 
 1. Open **Settings → MCP Server** in RepoPilot.
 2. Press **Enable MCP Server**.
-3. Under **Authorized projects**, tick each project that MCP clients may use.
-   Nothing is accessible until you do this.
+3. Attach a project in **Projects** if you have not already. Every attached
+   project is available to MCP automatically; there is no authorization button.
+   With exactly one attached project, clients may omit `project_id` and that
+   project is selected automatically.
 4. Keep **STDIO** for a client that should launch its own server process, or
    choose **Streamable HTTP**. When MCP is enabled with HTTP transport, RepoPilot
    starts the loopback server automatically at app startup and restarts it if the
@@ -35,7 +37,7 @@ generated configuration never contains an API key.
 
 | Tool | Access | What it does |
 | --- | --- | --- |
-| `repopilot_scan_project` | read-only | Rescans and re-indexes an authorized project. |
+| `repopilot_scan_project` | read-only | Rescans and re-indexes an attached project. |
 | `repopilot_review_code` | read-only | Runs deterministic static review; optional categories. |
 | `repopilot_find_bugs` | read-only | Focuses static review on bugs, logic, security and error handling. |
 | `repopilot_get_project_info` | read-only | Returns the project summary, languages, frameworks and index stats. |
@@ -45,8 +47,9 @@ generated configuration never contains an API key.
 | `repopilot_generate_report` | read-only | Returns a Markdown project/review report; never writes a file. |
 | `repopilot_run_tests` | approval required | Detects a test plan and runs it only after a human approves that exact command in RepoPilot. |
 
-All project tools take a RepoPilot `project_id`. They never take an arbitrary
-filesystem path.
+All project tools accept an optional RepoPilot `project_id`. When exactly one
+project is attached it can be omitted; otherwise pass the id. They never take an
+arbitrary filesystem path.
 
 ## Transport details
 
@@ -327,8 +330,10 @@ Streamable HTTP:
 
 ## Security model
 
-- **Explicit project authorization.** Every project tool checks the MCP allowlist
-  and the project must still be attached in RepoPilot.
+- **Attached projects only.** Every project tool checks that the project is still
+  attached in RepoPilot. The MCP allowlist is filled automatically from attached
+  projects; there is no manual approval step. With one attached project,
+  `project_id` may be omitted.
 - **No arbitrary paths.** `read_file` only accepts a path that is in the current
   project index. Traversal, absolute paths, excluded directories and
   credential-looking files are blocked. Search also stays within the indexed
@@ -371,7 +376,8 @@ status table.
 
 To check connections manually:
 
-1. Attach and authorize a project in **Settings → MCP Server → Authorized projects**.
+1. Attach a project in **Projects**. It appears automatically under **Settings →
+   MCP Server → Available projects**.
 2. Select the transport. For HTTP, confirm that status shows **Server running**
    at the configured loopback endpoint.
 3. Press **Test MCP Connection** for a one-shot handshake, then use **Connect**
@@ -425,7 +431,8 @@ no hardcoded integration and no public internet exposure.
 
 A registered application does **not** receive unrestricted capability:
 
-- Tools only accept projects a human checked under **Authorized projects**.
+- Tools only accept projects attached in RepoPilot; the MCP allowlist follows the
+  attached projects automatically.
 - There is no arbitrary path access; reads are limited to indexed files and
   blocked for secret-looking paths.
 - Test execution still requires a single-use approval in RepoPilot.

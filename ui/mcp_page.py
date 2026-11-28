@@ -288,21 +288,21 @@ class MCPPage(QWidget):
         tools_layout.addLayout(grid)
         layout.addWidget(tools_card)
 
-        # -- authorized projects -----------------------------------------
+        # -- available projects ------------------------------------------
         projects_card = card()
         projects_layout = QVBoxLayout(projects_card)
         projects_layout.setContentsMargins(18, 16, 18, 16)
         projects_layout.setSpacing(8)
         projects_head = QHBoxLayout()
-        projects_head.addWidget(section("Authorized projects"))
+        projects_head.addWidget(section("Available projects"))
         projects_head.addStretch(1)
         self.authorized_count = badge("0")
         projects_head.addWidget(self.authorized_count)
         projects_layout.addLayout(projects_head)
         projects_layout.addWidget(
             muted(
-                "MCP has no arbitrary filesystem access. Only checked RepoPilot projects can be "
-                "used, and only their indexed files can be read.",
+                "Every attached project is available to MCP automatically. With one attached "
+                "project, clients can omit project_id. Only indexed files can be read.",
                 wrap=True,
             )
         )
@@ -733,7 +733,7 @@ class MCPPage(QWidget):
         self._refresh_status()
         self._refresh_client_setup()
         self._refresh_connectors()
-        self._refresh_projects(service)
+        self._refresh_projects()
         self._refresh_approvals()
         self._refresh_logs()
         self._refresh_config()
@@ -933,32 +933,32 @@ class MCPPage(QWidget):
 
         self.connector_badge.setText(f"{connected_count} connected")
 
-    def _refresh_projects(self, service: MCPService | None = None) -> None:
-        service = service or MCPService(self.ctx.db)
-        allowed = service.allowed_project_ids()
+    def _refresh_projects(self) -> None:
         while self.projects_box.count():
             item = self.projects_box.takeAt(0)
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
         projects = self.ctx.db.list_projects()
+        self.authorized_count.setText(str(len(projects)))
         if not projects:
             self.projects_box.addWidget(
                 muted("No projects are attached yet. Attach one in Projects first.", wrap=True)
             )
-            self.authorized_count.setText("0")
             return
         for project in projects:
-            box = QCheckBox(f"{project.get('name')}  ·  {project.get('file_count', 0)} files")
-            box.setToolTip(str(project.get("root_path") or ""))
-            box.setChecked(project["id"] in allowed)
-            box.stateChanged.connect(
-                lambda state, project_id=project["id"]: self._project_toggled(
-                    project_id, bool(state)
-                )
+            row = QFrame()
+            row.setObjectName("ProjectRow")
+            row.setToolTip(str(project.get("root_path") or ""))
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(10, 7, 10, 7)
+            row_layout.setSpacing(8)
+            row_layout.addWidget(
+                label(f"{project.get('name')}  ·  {project.get('file_count', 0)} files", "body")
             )
-            self.projects_box.addWidget(box)
-        self.authorized_count.setText(str(len(allowed & {p["id"] for p in projects})))
+            row_layout.addStretch(1)
+            row_layout.addWidget(badge("Auto"))
+            self.projects_box.addWidget(row)
 
     def _refresh_approvals(self) -> None:
         approvals = self.ctx.mcp.approvals()
@@ -1136,12 +1136,6 @@ class MCPPage(QWidget):
                 self.ctx.mcp.stop()
             self.ctx.mcp.set_port(port)
             self.reload()
-
-    def _project_toggled(self, project_id: str, allowed: bool) -> None:
-        service = MCPService(self.ctx.db)
-        service.authorize_project(project_id, allowed)
-        self._refresh_projects(service)
-        self._refresh_config()
 
     def _decide_approval(self, approval_id: str, approved: bool) -> None:
         self.ctx.db.decide_mcp_approval(approval_id, approved)

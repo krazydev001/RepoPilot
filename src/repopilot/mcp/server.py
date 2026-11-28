@@ -50,11 +50,12 @@ from .service import (
 
 INSTRUCTIONS = """RepoPilot exposes local project intelligence to MCP clients.
 
-Project tools only accept a RepoPilot project_id that a human has authorized in
-RepoPilot → Settings → MCP Server. There is no arbitrary filesystem path access.
-All tools are read-only except repopilot_run_tests, which requires a per-run
-approval by a human in the RepoPilot desktop app. Provider API keys are never
-available to MCP clients.
+Every project attached in RepoPilot is available to MCP automatically; no manual
+authorization step is needed. Pass a project_id to choose one. When exactly one
+project is attached you can omit project_id and that project is selected for you.
+There is no arbitrary filesystem path access. All tools are read-only except
+repopilot_run_tests, which requires a per-run approval by a human in the RepoPilot
+desktop app. Provider API keys are never available to MCP clients.
 
 If a test tool returns approval_required, show the project, command and
 approval_id to the user, ask them to approve it in RepoPilot, then call the tool
@@ -188,11 +189,11 @@ def build_server(db: Database | None = None) -> MCPServer:
         name="repopilot_scan_project",
         title="Scan RepoPilot project",
         description=(
-            "Rescan and re-index an authorized RepoPilot project. Use this after files change. "
+            "Rescan and re-index an attached RepoPilot project. Use this after files change. "
             "Returns a compact index summary, not the full file tree."
         ),
     )
-    async def repopilot_scan_project(project_id: str, ctx: Context) -> dict[str, Any]:
+    async def repopilot_scan_project(ctx: Context, project_id: str = "") -> dict[str, Any]:
         arguments = {"project_id": project_id}
         return await _audited(
             db,
@@ -207,13 +208,13 @@ def build_server(db: Database | None = None) -> MCPServer:
         name="repopilot_review_code",
         title="Review RepoPilot project code",
         description=(
-            "Run reproducible static analysis over an authorized project and return findings with "
+            "Run reproducible static analysis over an attached project and return findings with "
             "severity, file, line and suggested fix. Static only; no API keys or model calls."
         ),
     )
     async def repopilot_review_code(
-        project_id: str,
         ctx: Context,
+        project_id: str = "",
         categories: list[str] | None = None,
         max_files: int = 80,
     ) -> dict[str, Any]:
@@ -240,8 +241,8 @@ def build_server(db: Database | None = None) -> MCPServer:
         ),
     )
     async def repopilot_find_bugs(
-        project_id: str,
         ctx: Context,
+        project_id: str = "",
         max_files: int = 120,
     ) -> dict[str, Any]:
         arguments = {"project_id": project_id, "max_files": max_files}
@@ -264,8 +265,8 @@ def build_server(db: Database | None = None) -> MCPServer:
         ),
     )
     async def repopilot_run_tests(
-        project_id: str,
         ctx: Context,
+        project_id: str = "",
         plan_id: str = "",
         approval_id: str = "",
         isolated: bool = True,
@@ -302,10 +303,10 @@ def build_server(db: Database | None = None) -> MCPServer:
         title="Get RepoPilot project information",
         description=(
             "Read the summary, index timestamp, languages, frameworks, dependencies, entry points "
-            "and test files for an authorized RepoPilot project."
+            "and test files for an attached RepoPilot project."
         ),
     )
-    async def repopilot_get_project_info(project_id: str, ctx: Context) -> dict[str, Any]:
+    async def repopilot_get_project_info(ctx: Context, project_id: str = "") -> dict[str, Any]:
         arguments = {"project_id": project_id}
         return await _audited(
             db,
@@ -320,14 +321,14 @@ def build_server(db: Database | None = None) -> MCPServer:
         name="repopilot_search_files",
         title="Search RepoPilot project files",
         description=(
-            "Search indexed file paths and text inside an authorized project. Returns bounded "
+            "Search indexed file paths and text inside an attached project. Returns bounded "
             "snippets; secret-looking files are excluded."
         ),
     )
     async def repopilot_search_files(
-        project_id: str,
-        query: str,
         ctx: Context,
+        query: str,
+        project_id: str = "",
         limit: int = 50,
     ) -> dict[str, Any]:
         arguments = {"project_id": project_id, "query": query, "limit": limit}
@@ -344,14 +345,14 @@ def build_server(db: Database | None = None) -> MCPServer:
         name="repopilot_read_file",
         title="Read a RepoPilot project file",
         description=(
-            "Read one indexed file from an authorized project. Paths are relative, traversal is "
+            "Read one indexed file from an attached project. Paths are relative, traversal is "
             "blocked, secret files are blocked, and output is capped."
         ),
     )
     async def repopilot_read_file(
-        project_id: str,
-        path: str,
         ctx: Context,
+        path: str,
+        project_id: str = "",
         max_chars: int = 100_000,
     ) -> dict[str, Any]:
         arguments = {"project_id": project_id, "path": path, "max_chars": max_chars}
@@ -369,10 +370,10 @@ def build_server(db: Database | None = None) -> MCPServer:
         title="Get RepoPilot Git status",
         description=(
             "Read Git branch, HEAD, remotes and staged/unstaged/untracked changes for an "
-            "authorized project. This tool never stages, commits, pulls or pushes."
+            "attached project. This tool never stages, commits, pulls or pushes."
         ),
     )
-    async def repopilot_git_status(project_id: str, ctx: Context) -> dict[str, Any]:
+    async def repopilot_git_status(ctx: Context, project_id: str = "") -> dict[str, Any]:
         arguments = {"project_id": project_id}
         return await _audited(
             db,
@@ -392,8 +393,8 @@ def build_server(db: Database | None = None) -> MCPServer:
         ),
     )
     async def repopilot_generate_report(
-        project_id: str,
         ctx: Context,
+        project_id: str = "",
         max_files: int = 120,
     ) -> dict[str, Any]:
         arguments = {"project_id": project_id, "max_files": max_files}

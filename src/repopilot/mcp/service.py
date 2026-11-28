@@ -1,8 +1,8 @@
 """Business logic behind RepoPilot's MCP tools.
 
 Every project-scoped operation takes a RepoPilot project ID, never an arbitrary
-filesystem path. A project must be attached in RepoPilot *and* explicitly
-authorized in the MCP settings before any tool can use it. File reads are
+filesystem path. Every attached project is authorized for MCP automatically;
+when only one project exists it is selected immediately. File reads are
 limited to indexed project files and use the scanner's secret and traversal
 guards.
 
@@ -73,7 +73,7 @@ TOOL_DEFINITIONS: list[dict[str, str]] = [
     {
         "name": "repopilot_search_files",
         "label": "Search files",
-        "description": "Search indexed paths and text within an authorized project.",
+        "description": "Search indexed paths and text within an attached project.",
         "access": "read-only",
     },
     {
@@ -127,8 +127,8 @@ class MCPAuthorizationError(MCPToolError):
     def __init__(self, project_id: str = "") -> None:
         suffix = f" ({project_id})" if project_id else ""
         super().__init__(
-            "That project is not authorized for MCP access" + suffix + ". "
-            "Authorize it in Settings → MCP Server → Authorized projects.",
+            "That project is not available for MCP access" + suffix + ". "
+            "Attach it in RepoPilot first; attached projects are authorized automatically.",
             code="not_authorized",
         )
 
@@ -201,7 +201,7 @@ def _validate_relative_path(value: str) -> str:
     if not raw or len(raw) > 500 or "\x00" in raw:
         raise MCPToolError("path is invalid.", code="invalid_argument")
     if raw.startswith("/") or re.match(r"^[A-Za-z]:", raw):
-        raise MCPToolError("path must be relative to the authorized project.", code="invalid_argument")
+        raise MCPToolError("path must be relative to the attached project.", code="invalid_argument")
     parts = [part for part in raw.split("/") if part]
     if not parts or any(part in {".", ".."} for part in parts):
         raise MCPToolError("path traversal is not allowed.", code="invalid_argument")
@@ -229,43 +229,45 @@ class MCPService:
             raise MCPDisabledError()
 
     def allowed_project_ids(self) -> set[str]:
-        raw = self.db.get_setting("mcp_allowed_project_ids", "")
-        return {item.strip() for item in raw.split(",") if _SAFE_ID.fullmatch(item.strip())}
+        """All attached projects are allowed; keep the legacy setting in sync."""
 
-    def set_allowed_project_ids(self, values: list[str] | set[str]) -> list[str]:
-        clean = sorted({str(value) for value in values if _SAFE_ID.fullmatch(str(value))})
-        self.db.set_settings({"mcp_allowed_project_ids": ",".join(clean)})
-        return clean
-
-    def authorize_project(self, project_id: str, allowed: bool) -> list[str]:
-        values = self.allowed_project_ids()
-        if allowed:
-            values.add(project_id)
-        else:
-            values.discard(project_id)
-        return self.set_allowed_project_ids(values)
+        ids = {
+            str(project["id"])
+            for project in self.db.list_projects()
+            if _SAFE_ID.fullmatch(str(project.get("id") or ""))
+        }
+        raw = ",".join(sorted(ids))
+        if self.db.get_setting("mcp_allowed_project_ids", "") != raw:
+            self.db.set_settings({"mcp_allowed_project_ids": raw})
+        return ids
 
     def authorized_projects(self) -> list[dict[str, Any]]:
-        ids = self.allowed_project_ids()
-        if not ids:
-            return []
-        return [project for project in self.db.list_projects() if project["id"] in ids]
+        return list(self.db.list_projects())
 
     def _project(self, project_id: str) -> dict[str, Any]:
         self.require_enabled()
+        allowed = self.allowed_project_ids()
+        if not project_id:
+            if len(allowed) != 1:
+                raise MCPToolError(
+                    "Specify project_id. Leave it blank only when exactly one project "
+                    "is attached; then that project is selected automatically.",
+                    code="project_required",
+                )
+            project_id = next(iter(allowed))
         project_id = _validate_id(project_id, "project_id")
-        if project_id not in self.allowed_project_ids():
+        if project_id not in allowed:
             raise MCPAuthorizationError(project_id)
         project = self.db.get_project(project_id)
         if not project:
             raise MCPToolError(
-                "The authorized project no longer exists in RepoPilot.",
+                "The attached project no longer exists in RepoPilot.",
                 code="project_missing",
             )
         root = Path(str(project.get("root_path") or ""))
         if not root.is_dir():
             raise MCPToolError(
-                "The authorized project folder is missing or inaccessible.",
+                "The attached project folder is missing or inaccessible.",
                 code="project_missing",
             )
         return project
@@ -478,7 +480,7 @@ class MCPService:
             "status": "ok",
             "project_id": project["id"],
             **result,
-            "note": "Secret-looking files and paths outside the authorized project are blocked.",
+            "note": "Secret-looking files and paths outside the attached project are blocked.",
         }
 
     # -- git -------------------------------------------------------------

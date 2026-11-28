@@ -98,7 +98,7 @@ def test_run_accepts_streamable_http_kwargs():
 
 
 def make_fixture_db(tmp_path: Path) -> tuple[Path, str]:
-    """Create a minimal DB with MCP enabled and one authorized project."""
+    """Create a minimal DB with MCP enabled and one attached project."""
     data = tmp_path / "data"
     data.mkdir()
     project_root = tmp_path / "fixture"

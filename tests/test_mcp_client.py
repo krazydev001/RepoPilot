@@ -120,6 +120,9 @@ async def test_stdio_mcp_client_all_tools_and_approval(tmp_path):
         assert info["status"] == "ok"
         assert info["project"]["id"] == project["id"]
 
+        auto = payload(await client.call_tool("repopilot_get_project_info", {}))
+        assert auto["project"]["id"] == project["id"]
+
         scan = payload(
             await client.call_tool(
                 "repopilot_scan_project", {"project_id": project["id"]}

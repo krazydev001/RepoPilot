@@ -270,7 +270,7 @@ def connection_prompt(
     project = (
         f'Use project_id "{project_id}".'
         if project_id
-        else "First find an authorized project, then use its project_id."
+        else "Leave project_id blank when one project is attached; otherwise pick one."
     )
     return (
         f"Connect {name} to the local RepoPilot MCP server and verify its tools.\n\n"
@@ -584,7 +584,8 @@ class MCPManager:
         """Return a paste-ready prompt for connecting and verifying one client."""
 
         allowed = sorted(MCPService(self.db).allowed_project_ids())
-        return connection_prompt(client, "http", self.port(), allowed[0] if allowed else "")
+        project_id = allowed[0] if len(allowed) == 1 else ""
+        return connection_prompt(client, "http", self.port(), project_id)
 
     def configuration_preview(self) -> str:
         if self.transport() == "http":
