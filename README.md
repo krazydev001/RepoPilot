@@ -83,25 +83,27 @@ The same action is in Settings → General → Storage → *Create database*.
    endpoints, Gemini, Ollama), and *Default model* is remembered per provider.
 2. **Providers and models** — discover or type a model ID for each enabled
    provider. One provider/model pair is active at a time and can be switched from
-   the composer or the header. Local Ollama models need no API key.
+   the composer or the header. For **Ollama** (local), use *Discover models* to list
+   models installed on your computer; Ollama must be running. If Ollama is not
+   detected, RepoPilot shows a message to install and start Ollama from
+   https://ollama.com. Local Ollama models need no API key.
 3. **Projects** — *Attach folder* scans and indexes the project. The overview shows
    the summary, languages, frameworks, dependencies and test files; *Browse files*
    opens the searchable tree on demand.
-4. **Chat** — choose Research, Manual or Autonomous mode, pick a project from the
-   header, then ask a question or use a welcome suggestion. The selector updates the
-   accent, description and placeholder, and each mode uses its own system prompt.
-   Attach individual files, or attach another project folder, from the composer.
-
+4. **Chat** — use the **Chat/Code** intent toggle: **Chat** only answers and explains (no file changes). Choose **Research**, **Manual**, or **Autonomous** mode, pick a project from the header, then ask a question or use a welcome suggestion. The selector updates the accent, description and placeholder, and each mode uses its own system prompt. Use **Code** intent (or a **Build** session) when you want the assistant to plan or apply file changes. Attach individual files, or attach another project folder, from the composer.
 ## Features
 
 - **Chat**: a welcome screen with working suggestions, multiple conversations with
   persistent history, streaming answers, document-style Markdown with
   syntax-highlighted code blocks, copy buttons for messages and code, regenerate,
   retry after failure, edit a sent message, stop generation, per-conversation model
-  overrides, rename and delete. A collapsible sidebar holds recent chats and
-  navigation; the header exposes the current project, provider/model switcher and
-  conversation actions. Live activity states show thinking, tool use, file analysis,
-  fixing and completion from real application events.
+  overrides, rename and delete. In **Chat** (Chat intent) the assistant only answers
+  and explains and does not create, edit, or delete files; use **Code** (Code intent)
+  or a **Build** session when you want file changes made for you. A collapsible
+  sidebar holds recent chats and navigation; the header exposes the current
+  project, provider/model switcher and conversation actions. Live activity states
+  show thinking, tool use, file analysis, fixing and completion from real
+  application events.
 - **Modes**: Research investigates and reports without proposing changes, Manual
   prepares a reviewable fix, and Autonomous produces a complete fix plan with
   verification steps. Each mode changes the visual identity, description,

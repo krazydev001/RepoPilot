@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QInputDialog,
+    QLabel,
     QMenu,
     QMessageBox,
     QPushButton,
@@ -21,8 +22,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from repopilot.build import available_agents
+from repopilot.build import BUILD_MODE, available_agents
 from repopilot.build_engine import BuildEngineError
+from repopilot.config import APP_NAME
 from repopilot.providers.registry import key_is_optional
 from repopilot.defaults import (
     DEFAULT_MODE,
@@ -34,7 +36,7 @@ from . import build_status, effects, motion, theme
 from .attachments import AttachmentError, read_attachment
 from .build_process import BuildProcessBlock
 from .build_worker import BuildWorker
-from .chat_view import ChatView, MessageWidget
+from .chat_view import ChatView, MessageWidget, WelcomeView
 from .chat_worker import ChatWorker
 from .composer import Composer
 from .context import AppContext
@@ -71,6 +73,8 @@ class ChatPage(QWidget):
     workspace_mode_changed = Signal(str)
     activity_changed = Signal(str, str)
     build_session_opened = Signal(str)
+    build_config_requested = Signal()
+    setup_requested = Signal()
 
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -103,64 +107,24 @@ class ChatPage(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        header = QFrame()
-        header.setObjectName("ChatHeader")
-        header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(20, 12, 16, 10)
-        header_layout.setSpacing(8)
+        # Deliberately no header: the screen is the wordmark, the transcript and
+        # one composer. Conversation actions live in the small app menu below.
+        self.title_label = QLabel("New Chat")
+        self.title_label.hide()
+        self.meta_label = muted("", wrap=False)
+        self.meta_label.hide()
+        self.workspace_switch = None
+        self.new_chat_button = None
+        self._workspace_mode = "chat"
 
-        title_column = QVBoxLayout()
-        title_column.setSpacing(1)
-        self.title_label = QPushButton("New Chat")
-        self.title_label.setFlat(True)
-        self.title_label.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.title_label.setStyleSheet(
-            "QPushButton { background: transparent; border: none; padding: 0;"
-            f" text-align: left; font-size: 12pt; font-weight: 600; color: {theme.TEXT}; }}"
-            f"QPushButton:hover {{ color: {theme.accent()}; }}"
+        self._top_space = QWidget()
+        self._top_space.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
-        self.title_label.setMinimumWidth(0)
-        self.title_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.title_label.setToolTip("Rename or delete this conversation")
-        self.title_label.clicked.connect(self._open_conversation_menu)
-        title_column.addWidget(self.title_label)
-        self.meta_label = muted("Manual · Review proposed changes", wrap=False)
-        self.meta_label.setStyleSheet(f"font-size: 8.5pt; color: {theme.FAINT};")
-        self.meta_label.setMinimumWidth(0)
-        title_column.addWidget(self.meta_label)
-        header_layout.addLayout(title_column, 1)
+        layout.addWidget(self._top_space, 1)
 
-        self.workspace_switch = WorkspaceSwitch()
-        self.workspace_switch.mode_changed.connect(self._workspace_selected)
-        header_layout.addWidget(self.workspace_switch)
-
-        self.project_button = QPushButton("No project")
-        self.project_button.setProperty("variant", "chip")
-        self.project_button.setIcon(icon("folder", theme.MUTED, 14))
-        self.project_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.project_button.setMaximumWidth(190)
-        self.project_button.setMinimumWidth(0)
-        self.project_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.project_button.setToolTip("Project context for this conversation")
-        self.project_button.clicked.connect(self._open_project_menu)
-        header_layout.addWidget(self.project_button)
-
-        self.model_button = QPushButton("No provider")
-        self.model_button.setProperty("variant", "chip")
-        self.model_button.setIcon(icon("layers", theme.accent(), 14))
-        self.model_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.model_button.setMaximumWidth(250)
-        self.model_button.setMinimumWidth(0)
-        self.model_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.model_button.setToolTip("Active provider and model")
-        self.model_button.clicked.connect(self._open_model_menu)
-        header_layout.addWidget(self.model_button)
-
-        self.new_chat_button = icon_button("plus", "New chat (Ctrl+N)", size=16, button_size=30)
-        self.new_chat_button.clicked.connect(self.new_chat)
-        header_layout.addWidget(self.new_chat_button)
-
-        layout.addWidget(header)
+        self._hero = WelcomeView(self)
+        layout.addWidget(self._hero, 0)
 
         self.transcript = ChatView(self)
         self.transcript.regenerate_requested.connect(self.regenerate)
@@ -175,10 +139,11 @@ class ChatPage(QWidget):
         composer_holder.setStyleSheet("QWidget#ComposerHolder { background: transparent; }")
         composer_holder.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         holder_layout = QHBoxLayout(composer_holder)
-        holder_layout.setContentsMargins(24, 8, 24, 24)
+        holder_layout.setContentsMargins(24, 8, 24, 8)
         holder_layout.setSpacing(0)
+        self._composer_layout = holder_layout
         self.composer = Composer(self)
-        self.composer.setMaximumWidth(720)
+        self.composer.setMaximumWidth(880)
         self.composer.setMinimumWidth(320)
         self.composer.send_requested.connect(self.send)
         self.composer.stop_requested.connect(self.stop)
@@ -190,10 +155,89 @@ class ChatPage(QWidget):
         self.composer.refresh_models_requested.connect(self.refresh_models_async)
         self.composer.model_requested.connect(self._open_model_menu)
         self.composer.intent_changed.connect(self._intent_changed)
+        self.model_button = self.composer.api_model_button
         holder_layout.addWidget(self.composer)
-        holder_layout.setAlignment(self.composer, Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(composer_holder, 0)
 
+        status_holder = QWidget()
+        status_holder.setObjectName("StatusHolder")
+        status_outer = QHBoxLayout(status_holder)
+        status_outer.setContentsMargins(24, 2, 24, 14)
+        status_outer.setSpacing(0)
+        self._status_outer = status_outer
+        self.status_row = QFrame()
+        self.status_row.setObjectName("ComposerStatus")
+        self.status_row.setMinimumWidth(320)
+        self.status_row.setMaximumWidth(880)
+        self.status_row.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        status = QHBoxLayout(self.status_row)
+        status.setContentsMargins(4, 4, 4, 0)
+        status.setSpacing(10)
+
+        self.project_button = QPushButton("No project")
+        self.project_button.setObjectName("ProjectStatusButton")
+        self.project_button.setProperty("variant", "chrome")
+        self.project_button.setIcon(icon("folder", theme.MUTED, 13))
+        self.project_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.project_button.setMaximumWidth(220)
+        self.project_button.setToolTip("Project context for this conversation")
+        self.project_button.clicked.connect(self._open_project_menu)
+        status.addWidget(self.project_button, 0)
+
+        self._branch_icon = QLabel()
+        self._branch_icon.setPixmap(icon("git-branch", theme.FAINT, 13).pixmap(13, 13))
+        status.addWidget(self._branch_icon, 0)
+        self.branch_label = QLabel("No branch")
+        self.branch_label.setObjectName("StatusBranch")
+        status.addWidget(self.branch_label, 0)
+
+        status.addStretch(1)
+        self.path_label = QLabel("")
+        self.path_label.setObjectName("StatusPath")
+        self.path_label.setMinimumWidth(0)
+        self.path_label.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        status.addWidget(self.path_label, 1)
+
+        self.tools_button = icon_button(
+            "more-horizontal", "Chats, projects, terminal and settings", size=16, button_size=26
+        )
+        self.tools_button.setObjectName("ToolsButton")
+        self.tools_button.clicked.connect(self._open_tools_menu)
+        status.addWidget(self.tools_button, 0)
+
+        status_outer.addWidget(self.status_row)
+        layout.addWidget(status_holder, 0)
+
+        self._bottom_space = QWidget()
+        self._bottom_space.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
+        layout.addWidget(self._bottom_space, 1)
+
+        # A persistent gear sits in the real bottom-left corner of the chat,
+        # outside the centred composer, so Settings is always one click away.
+        self.settings_button = icon_button(
+            "settings", "Settings (Ctrl+,)", size=16, button_size=30
+        )
+        self.settings_button.setObjectName("CornerSettingsButton")
+        self.settings_button.setParent(self)
+        self.settings_button.clicked.connect(
+            lambda: self.settings_requested.emit("general")
+        )
+        self.settings_button.raise_()
+
+        self.mcp_button = icon_button(
+            "server", "MCP server, detected apps and tests", size=16, button_size=30
+        )
+        self.mcp_button.setObjectName("CornerMCPButton")
+        self.mcp_button.setParent(self)
+        self.mcp_button.clicked.connect(lambda: self.settings_requested.emit("mcp"))
+        self.mcp_button.raise_()
+        self._position_settings_button()
+
+        self._set_conversation_view(False)
         self.refresh_models()
         self.refresh_projects()
         self.apply_mode(self.ctx.task_mode(), announce=False)
@@ -202,16 +246,9 @@ class ChatPage(QWidget):
     # -- backdrop ---------------------------------------------------------
 
     def paintEvent(self, event) -> None:  # noqa: ANN001 - Qt event
-        """Near-black canvas with the shared, optional ambient lighting."""
+        """A flat canvas: the wordmark and composer carry the screen."""
 
-        painter = QPainter(self)
-        effects.paint_ambient(
-            self,
-            painter,
-            self._ambient.phase,
-            enabled=self._glow,
-        )
-        painter.end()
+        super().paintEvent(event)
 
     def refresh_appearance(self) -> None:
         """Re-read appearance settings that are painted rather than styled."""
@@ -227,21 +264,17 @@ class ChatPage(QWidget):
         self.update()
 
     def refresh_theme(self) -> None:
-        """Re-colour header labels, icons and the composer after a palette change."""
+        """Re-colour the wordmark, status row and composer after a palette change."""
 
-        self.title_label.setStyleSheet(
-            "QPushButton { background: transparent; border: none; padding: 0;"
-            f" text-align: left; font-size: 12pt; font-weight: 600; color: {theme.TEXT}; }}"
-            f"QPushButton:hover {{ color: {theme.accent()}; }}"
-        )
-        self.meta_label.setStyleSheet(f"font-size: 8.5pt; color: {theme.FAINT};")
-        self.project_button.setIcon(icon("folder", theme.MUTED, 14))
-        self.model_button.setIcon(icon("layers", theme.accent(), 14))
-        self.new_chat_button.setIcon(icon("plus", theme.MUTED, 16))
+        self.settings_button.setIcon(icon("settings", theme.MUTED, 16))
+        self.mcp_button.setIcon(icon("server", theme.MUTED, 16))
+        self.project_button.setIcon(icon("folder", theme.MUTED, 13))
+        self._branch_icon.setPixmap(icon("git-branch", theme.FAINT, 13).pixmap(13, 13))
+        self.tools_button.setIcon(icon("more-horizontal", theme.FAINT, 16))
+        self._hero.refresh_theme()
         composer = getattr(self, "composer", None)
         if composer is not None:
             composer.refresh_theme()
-        self.workspace_switch.refresh_theme()
         self.transcript.refresh_theme()
         if self._build_block is not None:
             self._build_block.refresh_theme()
@@ -313,14 +346,79 @@ class ChatPage(QWidget):
         self.project_id = current
         project = self.ctx.db.get_project(current) if current else None
         if project:
-            text = _clamp(f"Project: {project['name']}", 28)
-            self.project_button.setText(text)
+            self.project_button.setText(_clamp(str(project["name"]), 24))
             self.project_button.setToolTip(
                 f"{project['name']}\n{project.get('file_count', 0)} files\n{project.get('root_path')}"
             )
         else:
             self.project_button.setText("No project")
-            self.project_button.setToolTip("Attach a project for code-aware answers")
+            self.project_button.setToolTip("Attach a folder to give this chat project context")
+        self._refresh_repo_status()
+
+    def _refresh_repo_status(self) -> None:
+        """Show the real folder and Git branch for the active project."""
+
+        project = self.ctx.db.get_project(self.project_id) if self.project_id else None
+        self._repo_root = str((project or {}).get("root_path") or "")
+        branch = ""
+        if self._repo_root:
+            try:
+                from repopilot.git.repo import GitRepo
+
+                branch = GitRepo(self._repo_root).branch
+            except Exception:
+                branch = ""
+        self.branch_label.setText(branch or "No branch")
+        self.branch_label.setToolTip(
+            f"Git branch: {branch}" if branch else "This project is not a Git repository"
+        )
+        self._elide_path()
+
+    def _elide_path(self) -> None:
+        root = str(getattr(self, "_repo_root", "") or "")
+        if not root:
+            self.path_label.setText("No folder attached")
+            self.path_label.setToolTip("")
+            return
+        available = max(120, self.path_label.width() - 6)
+        self.path_label.setText(
+            self.path_label.fontMetrics().elidedText(
+                root, Qt.TextElideMode.ElideMiddle, available
+            )
+        )
+        self.path_label.setToolTip(root)
+
+    def resizeEvent(self, event) -> None:  # noqa: ANN001 - Qt event
+        super().resizeEvent(event)
+        if hasattr(self, "path_label"):
+            self._align_chrome()
+
+    def _align_chrome(self) -> None:
+        """Keep the composer and its status line on one centred measure."""
+
+        margin = max(24, (self.width() - 880) // 2)
+        self._composer_layout.setContentsMargins(margin, 8, margin, 8)
+        # Leave the bottom-left corner to the MCP and settings buttons on narrow windows.
+        self._status_outer.setContentsMargins(max(52, margin), 2, margin, 14)
+        self._position_settings_button()
+        self._elide_path()
+
+    def _position_settings_button(self) -> None:
+        if not hasattr(self, "settings_button"):
+            return
+        self.settings_button.move(14, max(8, self.height() - 44))
+        self.settings_button.raise_()
+        if hasattr(self, "mcp_button"):
+            self.mcp_button.move(14, max(8, self.height() - 80))
+            self.mcp_button.raise_()
+
+    def _set_conversation_view(self, filled: bool) -> None:
+        """Center the wordmark and composer before a chat, then show the log."""
+
+        self.transcript.setVisible(bool(filled))
+        self._top_space.setVisible(not filled)
+        self._bottom_space.setVisible(not filled)
+        self._hero.setVisible(not filled)
 
     def set_project(self, project_id: str) -> None:
         self.refresh_projects(project_id)
@@ -333,47 +431,36 @@ class ChatPage(QWidget):
         return provider_status(self.ctx, provider)
 
     def _set_header(self) -> None:
+        """Refresh the hidden title and the quiet model menu state."""
+
         conversation = (
             self.ctx.db.get_conversation(self.conversation_id) if self.conversation_id else None
         )
-        self.title_label.setText(_clamp(str((conversation or {}).get("title") or "New Chat"), 60))
-        mode = self.ctx.task_mode()
-        parts = [f"{MODE_LABELS.get(mode, MODE_LABELS[DEFAULT_MODE])} · {MODE_SHORT.get(mode, MODE_SHORT[DEFAULT_MODE])}"]
-        project = self.ctx.db.get_project(self.project_id) if self.project_id else None
-        if project:
-            parts.append(str(project.get("name") or "Project"))
-        if self._build_session:
-            parts.append(
-                "Build " + build_status.status_label(str(self._build_session.get("status") or "")).lower()
+        title = str((conversation or {}).get("title") or "New Chat")
+        self.title_label.setText(_clamp(title, 60))
+        window = self.window()
+        if window is not None:
+            window.setWindowTitle(
+                f"{_clamp(title, 60)} — {APP_NAME}" if self.conversation_id else APP_NAME
             )
-        elif self.composer.build_intent:
-            parts.append("Build intent")
-        self.meta_label.setText(_clamp(" · ".join(parts), 96))
-        self.meta_label.setToolTip(
-            f"Mode: {MODE_LABELS.get(mode, mode)}\n"
-            + (f"Project: {project.get('name')}\n" if project else "Project: none\n")
-            + (f"Build: {build_status.status_label(str(self._build_session.get('status') or ''))}" if self._build_session else "Build: none in this chat")
-        )
+
         provider_id = self.composer.current_provider_id()
         provider = self.ctx.db.get_provider(provider_id) if provider_id else None
         model = self.composer.current_model()
         if not provider:
-            self.model_button.setText("No provider")
-            self.model_button.setIcon(icon("layers", theme.WARNING, 14))
-            self.model_button.setToolTip(
-                "No provider is enabled.\nClick to manage providers in Settings → AI Providers."
-            )
             self.composer.set_model_label("No provider")
+            self.model_button.setToolTip("Click to set up a provider for RepoPilot.")
+            self.meta_label.setText("No provider")
             return
         status = self._provider_status(provider)
-        color = theme.SUCCESS if status == "connected" else theme.WARNING if status == "key required" else theme.FAINT
-        label = f"{provider['name']} · {model or 'no model'}"
-        self.composer.set_model_label(label)
-        self.model_button.setText(_clamp(label, 42))
-        self.model_button.setIcon(icon("layers", color, 14))
+        self.composer.set_model_label(model or f"{provider['name']} · no model")
         self.model_button.setToolTip(
             f"Provider: {provider['name']}\nModel: {model or 'none'}\nStatus: {status}\n"
-            f"Mode: {MODE_LABELS.get(mode, mode)}\nClick to switch provider or model."
+            "Click to switch provider or model."
+        )
+        mode = self.ctx.task_mode()
+        self.meta_label.setText(
+            f"{provider['name']} · {status} · {MODE_LABELS.get(mode, mode)}"
         )
 
     # -- header menus ----------------------------------------------------
@@ -391,6 +478,9 @@ class ChatPage(QWidget):
             self.delete_requested.emit()
 
     def _open_model_menu(self) -> None:
+        if not self.composer.current_provider_id():
+            self.setup_requested.emit()
+            return
         menu = QMenu(self)
         current_provider = self.composer.current_provider_id()
         heading = menu.addAction("PROVIDER")
@@ -452,6 +542,61 @@ class ChatPage(QWidget):
         )
         if accepted and model.strip():
             self._choose_model(model.strip())
+
+    def _open_tools_menu(self) -> None:
+        """One small menu for everything the minimal screen does not show."""
+
+        menu = QMenu(self)
+        new_action = menu.addAction("New chat")
+        new_action.triggered.connect(self.new_chat)
+
+        chats = menu.addMenu("Recent chats")
+        conversations = self.ctx.db.list_conversations()[:12]
+        if conversations:
+            for conversation in conversations:
+                title = _clamp(str(conversation.get("title") or "Untitled chat"), 44)
+                action = chats.addAction(title)
+                action.setCheckable(True)
+                action.setChecked(str(conversation.get("id")) == self.conversation_id)
+                action.triggered.connect(
+                    lambda _=False, cid=str(conversation["id"]): self.open_conversation(cid)
+                )
+        else:
+            empty = chats.addAction("No chats yet")
+            empty.setEnabled(False)
+
+        if self.conversation_id:
+            menu.addSeparator()
+            rename = menu.addAction("Rename chat…")
+            rename.triggered.connect(lambda: self.rename_requested.emit())
+            delete = menu.addAction("Delete chat")
+            delete.triggered.connect(lambda: self.delete_requested.emit())
+
+        menu.addSeparator()
+        modes = menu.addMenu("Task mode")
+        for mode in MODES:
+            action = modes.addAction(MODE_LABELS[mode])
+            action.setCheckable(True)
+            action.setChecked(self.ctx.task_mode() == mode)
+            action.triggered.connect(
+                lambda _=False, chosen=mode: self.apply_mode(chosen, announce=True)
+            )
+
+        menu.addSeparator()
+        projects = menu.addAction("Projects")
+        projects.triggered.connect(lambda: self.open_page_requested.emit("projects"))
+        terminal = menu.addAction("Terminal")
+        terminal.triggered.connect(lambda: self.open_page_requested.emit("terminal"))
+
+        menu.addSeparator()
+        models = menu.addAction("Models & API")
+        models.triggered.connect(lambda: self.settings_requested.emit("providers"))
+        code_setup = menu.addAction("Code setup…")
+        code_setup.triggered.connect(lambda: self.build_config_requested.emit())
+        setup = menu.addAction("Set up RepoPilot")
+        setup.triggered.connect(lambda: self.setup_requested.emit())
+
+        menu.exec(self.tools_button.mapToGlobal(self.tools_button.rect().topLeft()))
 
     def _provider_changed(self, provider_id: str) -> None:
         if self._refreshing_models or not provider_id:
@@ -564,7 +709,10 @@ class ChatPage(QWidget):
         self.apply_mode(mode, announce=True)
 
     def set_workspace_mode(self, mode: str, announce: bool = False) -> None:
-        self.workspace_switch.set_mode(mode, announce=announce)
+        """Compatibility entry point: Chat and Code share one screen."""
+
+        self._workspace_mode = str(mode or "chat")
+        self.composer.set_intent("build" if self._workspace_mode == BUILD_MODE else "chat", announce=announce)
 
     def _workspace_selected(self, mode: str) -> None:
         self.workspace_mode_changed.emit(mode)
@@ -594,6 +742,8 @@ class ChatPage(QWidget):
         self.conversation_id = None
         self.transcript.clear()
         self.transcript.show_transcript([])
+        self._set_conversation_view(False)
+        self.composer.set_intent("chat")
         self.title_label.setText("New Chat")
         active_provider, model = self.ctx.active_model()
         self.refresh_models(
@@ -618,7 +768,12 @@ class ChatPage(QWidget):
         self.conversation_id = conversation_id
         self._build_block = None
         messages = self.ctx.db.list_messages(conversation_id)
+        has_build = bool(self.ctx.db.get_build_session(conversation_id)) or (
+            str(conversation.get("workspace_mode") or "") == BUILD_MODE
+        )
+        self.composer.set_intent("build" if has_build else "chat")
         self.transcript.show_transcript(messages)
+        self._set_conversation_view(bool(messages))
         self.title_label.setText(_clamp(str(conversation.get("title") or "New chat"), 60))
 
         mode = str(conversation.get("mode") or "")
@@ -690,6 +845,7 @@ class ChatPage(QWidget):
                 "meta": {"attachments": attachments},
             }
         )
+        self._set_conversation_view(True)
         self.composer.consume_input()
         self.composer.clear_attachments()
 
@@ -872,7 +1028,7 @@ class ChatPage(QWidget):
                 toast_message(self, "Choose a project before starting a build.")
             elif not self._coding_agent():
                 toast_message(
-                    self, "No coding agent detected. Configure one in the Build workspace."
+                    self, "No coding agent detected. Configure one in Code setup."
                 )
             else:
                 self._emit_activity("ready", "Build intent · the next message starts a build")
@@ -948,7 +1104,7 @@ class ChatPage(QWidget):
             QMessageBox.information(
                 self,
                 "Coding agent required",
-                "Builds run through a coding agent. Open the Build workspace, configure an "
+                "Builds run through a coding agent. Open Code setup, configure an "
                 "agent, then return to this chat.",
             )
             self.open_page_requested.emit("build")
@@ -1011,6 +1167,7 @@ class ChatPage(QWidget):
         block.open_requested.connect(self._open_build_workspace)
         block.set_running(False)
         self.transcript.add_block(block)
+        self._set_conversation_view(True)
         self._build_block = block
         self._set_header()
         return block
@@ -1216,6 +1373,7 @@ class ChatPage(QWidget):
             if int(message["seq"]) <= keep_until_seq
         ]
         self.transcript.show_transcript(messages)
+        self._set_conversation_view(bool(messages))
         provider_id, model = self._current_pair()
         provider = self.ctx.db.get_provider(provider_id) if provider_id else None
         if not provider or not model:

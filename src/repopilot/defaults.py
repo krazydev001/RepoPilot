@@ -224,7 +224,6 @@ DEFAULT_PROVIDERS: list[dict[str, object]] = [
 ]
 
 DEFAULT_SETTINGS: dict[str, str] = {
-    "context_chars": "60000",
     "ignored_dirs": ".git,node_modules,.venv,venv,__pycache__,build,dist,.idea,.vscode,.next,.turbo,target,bin,obj,coverage,.pytest_cache,.mypy_cache,.ruff_cache,vendor",
     "ignored_files": ".env,.env.local,.env.production,*.pem,*.key,id_rsa,*.pfx,*.p12",
     "max_file_bytes": "1000000",
@@ -232,7 +231,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "selected_provider_id": "",
     "selected_model": "",
     "task_mode": DEFAULT_MODE,
-    "theme_mode": "dark",
+    "theme_mode": "light",
     "background_glow": "true",
     "ambient_effects": "true",
     "animations": "true",

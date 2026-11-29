@@ -120,6 +120,7 @@ class MCPPage(QWidget):
         self._connector_labels: dict[str, dict[str, QLabel]] = {}
         self._connector_dots: dict[str, QLabel] = {}
         self._connector_buttons: dict[str, dict[str, object]] = {}
+        self._detections: dict[str, dict[str, Any]] = {}
         self._busy = False
         self._cli_path = ""
         self._approval_signature: tuple[str, ...] | None = None
@@ -234,15 +235,24 @@ class MCPPage(QWidget):
         connectors_layout.setContentsMargins(18, 16, 18, 16)
         connectors_layout.setSpacing(8)
         connectors_head = QHBoxLayout()
-        connectors_head.addWidget(section("Connector connections"))
+        connectors_head.addWidget(section("Apps & connector connections"))
         connectors_head.addStretch(1)
+        self.installed_badge = badge("Checking apps…")
+        connectors_head.addWidget(self.installed_badge)
+        self.detect_button = ghost_button("Check again")
+        self.detect_button.setToolTip(
+            "Re-scan PATH, common app folders and client config files on this computer"
+        )
+        self.detect_button.clicked.connect(self._rescan_detection)
+        connectors_head.addWidget(self.detect_button)
         self.connector_badge = badge("0 connected")
         connectors_head.addWidget(self.connector_badge)
         connectors_layout.addLayout(connectors_head)
         connectors_layout.addWidget(
             muted(
-                "Every connector uses the same handshake, tool discovery and recovery path. "
-                "Connected is shown only after a real MCP initialization succeeds.",
+                "RepoPilot checks this computer for each supported app's CLI, desktop "
+                "installation and config files. Test is enabled for detected apps and runs "
+                "a real MCP handshake; Connected appears only after initialization succeeds.",
                 wrap=True,
             )
         )
@@ -730,6 +740,7 @@ class MCPPage(QWidget):
         self.port_spin.blockSignals(True)
         self.port_spin.setValue(self.ctx.mcp.port())
         self.port_spin.blockSignals(False)
+        self._refresh_detection()
         self._refresh_status()
         self._refresh_client_setup()
         self._refresh_connectors()
@@ -799,12 +810,47 @@ class MCPPage(QWidget):
         self.port_label.setVisible(transport == "http")
         self._refresh_config()
 
+    def _refresh_detection(self) -> None:
+        detector = getattr(self.ctx.mcp, "detected_clients", None)
+        rows: list[dict[str, Any]] = []
+        if callable(detector):
+            try:
+                rows = [dict(row) for row in detector()]
+            except Exception:
+                rows = []
+        self._detections = {
+            str(row.get("key") or ""): row for row in rows if row.get("key")
+        }
+        if not rows:
+            self.installed_badge.setText("Apps not checked")
+            return
+        installed = sum(1 for row in rows if row.get("installed"))
+        configured = sum(1 for row in rows if row.get("status") == "configured")
+        text = f"{installed} installed"
+        if configured:
+            text += f" · {configured} config only"
+        self.installed_badge.setText(text)
+
+    def _rescan_detection(self) -> None:
+        self._refresh_detection()
+        self._refresh_connectors()
+
     def _connector_row(self, key: str, name: str) -> QWidget:
         row = QFrame()
         row.setObjectName("ConnectorRow")
         layout = QHBoxLayout(row)
         layout.setContentsMargins(14, 10, 10, 10)
         layout.setSpacing(12)
+
+        client = next((item for item in CLIENTS if item["key"] == key), None)
+        if client is not None:
+            app_icon = QLabel()
+            app_icon.setFixedSize(30, 30)
+            app_icon.setPixmap(client_pixmap(str(client["icon"]), 26))
+            app_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            app_icon.setStyleSheet("background-color: #F4F4F5; border-radius: 8px;")
+            app_icon.setToolTip(name)
+            layout.addWidget(app_icon, 0, Qt.AlignmentFlag.AlignTop)
 
         state_dot = dot(theme.MUTED, 8)
         layout.addWidget(state_dot, 0, Qt.AlignmentFlag.AlignTop)
@@ -820,6 +866,9 @@ class MCPPage(QWidget):
         title_row.addWidget(status_label)
         title_row.addStretch(1)
         info.addLayout(title_row)
+        detected = QLabel("Checking installation…")
+        detected.setStyleSheet(f"font-size: 8pt; color: {theme.FAINT};")
+        info.addWidget(detected)
         meta = muted("0 tools · no handshake yet", wrap=False)
         meta.setStyleSheet(f"font-size: 8pt; color: {theme.FAINT}; background: transparent;")
         info.addWidget(meta)
@@ -852,6 +901,7 @@ class MCPPage(QWidget):
         self._connector_labels[key] = {
             "name": title,
             "status": status_label,
+            "detected": detected,
             "meta": meta,
             "detail": detail,
         }
@@ -898,6 +948,36 @@ class MCPPage(QWidget):
             labels = self._connector_labels.get(key)
             if labels is None:
                 continue
+            detected = self._detections.get(key)
+            if detected is not None:
+                installed = bool(detected.get("installed"))
+                configured = bool(detected.get("configured"))
+                evidence = str(detected.get("evidence") or "")
+                if installed:
+                    detection_text = f"Installed · {evidence}" if evidence else "Installed"
+                    detection_color = theme.SUCCESS
+                elif configured:
+                    detection_text = "Config found · app or CLI not on PATH"
+                    detection_color = theme.WARNING
+                else:
+                    detection_text = "Not installed on this computer"
+                    detection_color = theme.FAINT
+                metrics = QFontMetrics(labels["detected"].font())
+                labels["detected"].setText(
+                    metrics.elidedText(
+                        detection_text, Qt.TextElideMode.ElideMiddle, 520
+                    )
+                )
+                labels["detected"].setStyleSheet(
+                    f"font-size: 8pt; color: {detection_color};"
+                )
+                detection_tip = str(detected.get("detail") or "")
+                if evidence:
+                    detection_tip += f"\n{evidence}"
+                labels["detected"].setToolTip(detection_tip.strip())
+                labels["detected"].setVisible(True)
+            else:
+                labels["detected"].setVisible(False)
             color = colors.get(status, theme.MUTED)
             if status == "connected":
                 connected_count += 1
@@ -928,8 +1008,19 @@ class MCPPage(QWidget):
             )
 
             busy_key = self._connector_busy_key == key
-            for button in self._connector_buttons.get(key, {}).values():
-                button.setEnabled(enabled and not busy_key and not self._busy)
+            missing = bool(detected) and not detected.get("installed")
+            client = next((item for item in CLIENTS if item["key"] == key), None)
+            client_name = str(client["name"]) if client else key
+            for action, button in self._connector_buttons.get(key, {}).items():
+                allowed = enabled and not busy_key and not self._busy
+                if action == "test" and missing:
+                    allowed = False
+                    button.setToolTip(
+                        f"{client_name} was not detected. Install it, then use Check again."
+                    )
+                elif action == "test":
+                    button.setToolTip(f"Test the {client_name} MCP handshake")
+                button.setEnabled(allowed)
 
         self.connector_badge.setText(f"{connected_count} connected")
 

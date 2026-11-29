@@ -85,7 +85,9 @@ def test_main_window_resizes_without_nav_or_composer_overflow(qapp, tmp_path):
             assert window.chat_page.composer.width() <= window.stack.width()
             assert window.chat_page.composer.width() >= 320
             assert window.chat_page.composer.height() <= window.chat_page.height()
-            assert window.sidebar.sizeHint().width() <= window.sidebar.width()
+            assert window.sidebar.isHidden()
+            assert window.icon_rail.isHidden()
+
             def assert_in_window(widgets) -> None:
                 for widget in widgets:
                     host = widget.window()
@@ -98,31 +100,21 @@ def test_main_window_resizes_without_nav_or_composer_overflow(qapp, tmp_path):
 
             assert_in_window(
                 (
-                    window.chat_page.title_label,
-                    window.chat_page.workspace_switch,
                     window.chat_page.project_button,
+                    window.chat_page.branch_label,
+                    window.chat_page.path_label,
                     window.chat_page.model_button,
+                    window.chat_page.composer,
                 )
             )
+            assert window.chat_page.title_label.isHidden()
             window.show_page("build")
             qapp.processEvents()
-            assert_in_window(
-                (
-                    window.build_page.title_label,
-                    window.build_page.workspace_switch,
-                    window.build_page.project_button,
-                    window.build_page.configure_button,
-                    window.build_page.attach_task_button,
-                    window.build_page.phases_button,
-                )
-            )
+            assert window.stack.currentWidget() is window.chat_page
+            assert window.chat_page.composer.intent_button.text().startswith("Code")
             window.show_page("chat")
             qapp.processEvents()
-            for child in window.sidebar.findChildren(QWidget):
-                if not child.isVisible():
-                    continue
-                right = child.mapTo(window.sidebar, child.rect().topRight()).x()
-                assert right <= window.sidebar.width() + 1
+            assert window.stack.currentWidget() is window.chat_page
     finally:
         window.close()
 

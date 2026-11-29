@@ -133,7 +133,7 @@ def test_chat_page_handles_a_completely_empty_provider_list(qapp, ctx, monkeypat
     page = ChatPage(ctx)
     try:
         assert page.composer.provider_combo.count() == 0
-        assert page.model_button.text() == "No provider"
+        assert page.model_button.text().startswith("No provider")
         page.send("Hello there")
         assert page.conversation_id is None
         assert page._worker is None

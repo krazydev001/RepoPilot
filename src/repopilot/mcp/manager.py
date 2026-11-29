@@ -35,6 +35,7 @@ from .connections import (
     MCPConnectionManager,
     _extract_result,
 )
+from .detection import detect_installed_clients
 from .launch import server_command, stdio_command
 from .lifecycle import MCPServerLifecycle, endpoint_url
 from .local_apps import LocalAppStore
@@ -514,6 +515,25 @@ class MCPManager:
 
     def connector_configs(self) -> list[dict[str, Any]]:
         return [config.safe_config() for config in self.connections.configs()]
+
+    def detected_clients(
+        self,
+        home: Path | str | None = None,
+        which: Any = None,
+        environ: Any = None,
+    ) -> list[dict[str, Any]]:
+        """Combine supported-client metadata with local installation evidence."""
+
+        detected = {
+            str(row["key"]): row
+            for row in detect_installed_clients(home=home, which=which, environ=environ)
+        }
+        clients: list[dict[str, Any]] = []
+        for client in CLIENTS:
+            entry: dict[str, Any] = dict(client)
+            entry.update(detected.get(client["key"], {}))
+            clients.append(entry)
+        return clients
 
     def connector_states(self) -> list[dict[str, Any]]:
         states = {state["key"]: state for state in self.connections.states()}

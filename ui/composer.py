@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -30,9 +31,9 @@ MODE_PLACEHOLDERS = {
     "autonomous": "Describe the outcome. Get a complete fix plan with verification steps.",
 }
 
-BUILD_PLACEHOLDER = (
-    "Describe the build task. It runs as a verifiable build and streams into this chat."
-)
+# One quiet prompt for both intents: the mode changes what happens, not the layout.
+ASK_PLACEHOLDER = "Ask anything, / for commands, @ for context..."
+BUILD_PLACEHOLDER = ASK_PLACEHOLDER
 INTENTS = ("chat", "build")
 
 
@@ -46,7 +47,7 @@ class _Input(QPlainTextEdit):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("ComposerInput")
-        self.setPlaceholderText(MODE_PLACEHOLDERS["manual"])
+        self.setPlaceholderText(ASK_PLACEHOLDER)
         self.setTabChangesFocus(True)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setFrameShape(QFrame.Shape.NoFrame)
@@ -116,12 +117,12 @@ class ComposerShell(QFrame):
         super().paintEvent(event)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        rect = QRectF(self.rect()).adjusted(0.9, 0.9, -0.9, -0.9)
-        pen = QPen(QColor(theme.accent() if self._focused else theme.BORDER_STRONG), 1.2)
+        rect = QRectF(self.rect()).adjusted(0.6, 0.6, -0.6, -0.6)
+        pen = QPen(QColor(theme.BORDER_STRONG), 1.0)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(rect, 13.0, 13.0)
+        painter.drawRoundedRect(rect, 10.0, 10.0)
         painter.end()
 
 
@@ -214,8 +215,8 @@ class Composer(QWidget):
         shell.setProperty("focused", False)
         self.shell = shell
         shell_layout = QVBoxLayout(shell)
-        shell_layout.setContentsMargins(15, 12, 12, 10)
-        shell_layout.setSpacing(8)
+        shell_layout.setContentsMargins(16, 12, 12, 10)
+        shell_layout.setSpacing(4)
 
         self._chips_scroll = QScrollArea()
         self._chips_scroll.setObjectName("AttachmentStrip")
@@ -243,61 +244,54 @@ class Composer(QWidget):
         self.input.focus_changed.connect(self._set_focused)
         shell_layout.addWidget(self.input)
 
+        # The task mode still shapes how chat responds, but the minimal composer
+        # only exposes the two things a user changes while typing: Chat/Code and
+        # the model. Mode itself lives in the app menu.
         self.mode_selector = ModeSelector(shell)
         self.mode_selector.mode_changed.connect(self._mode_selected)
-        # The header already carries the active mode description; the composer
-        # stays to a single, quiet mode row like the reference design.
         self.mode_selector.description.setVisible(False)
-        shell_layout.addWidget(self.mode_selector)
+        self.mode_selector.hide()
 
         controls = QHBoxLayout()
-        controls.setSpacing(4)
+        controls.setSpacing(2)
 
-        # Chat vs Build is a first-class choice where the user actually types, so
-        # a build can be started from chat without hunting for another page.
-        self.intent_button = QPushButton("Build")
-        self.intent_button.setObjectName("IntentButton")
-        self.intent_button.setProperty("variant", "intent")
-        self.intent_button.setCheckable(True)
-        self.intent_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.intent_button.setIcon(icon("bot", theme.MUTED, 14))
-        self.intent_button.setIconSize(QSize(14, 14))
-        self.intent_button.setToolTip(
-            "Run this task as a build: plan phases, execute them and verify the result "
-            "inside this chat."
-        )
-        self.intent_button.toggled.connect(self._intent_toggled)
-        controls.addWidget(self.intent_button)
-
-        self.attach_file_button = icon_button("paperclip", "Attach files", button_size=29)
+        self.attach_file_button = icon_button("plus", "Attach files", size=15, button_size=26)
         self.attach_file_button.clicked.connect(self.attach_files_requested)
         controls.addWidget(self.attach_file_button)
 
         self.attach_folder_button = icon_button(
-            "folder-plus", "Attach a project folder", button_size=29
+            "folder-plus", "Attach a project folder", size=15, button_size=26
         )
         self.attach_folder_button.clicked.connect(self.attach_folder_requested)
-        controls.addWidget(self.attach_folder_button)
+        self.attach_folder_button.hide()
 
-        self.api_model_button = QPushButton("Model")
+        self.intent_button = QPushButton("Chat  \u2304")
+        self.intent_button.setObjectName("IntentButton")
+        self.intent_button.setProperty("variant", "chrome")
+        self.intent_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.intent_button.setToolTip(
+            "Chat answers and explains. Code plans, edits and verifies files in this chat."
+        )
+        self.intent_button.clicked.connect(self._open_intent_menu)
+        controls.addWidget(self.intent_button)
+
+        self.api_model_button = QPushButton("Model  \u2304")
         self.api_model_button.setObjectName("ApiModelButton")
-        self.api_model_button.setIcon(icon("layers", theme.accent(), 15))
-        self.api_model_button.setIconSize(QSize(15, 15))
+        self.api_model_button.setProperty("variant", "chrome")
         self.api_model_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.api_model_button.setToolTip("Choose the API provider and model for this chat")
-        self.api_model_button.setMaximumWidth(170)
-        self.api_model_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.api_model_button.setMaximumWidth(250)
+        self.api_model_button.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self.api_model_button.clicked.connect(self.model_requested)
-        controls.addWidget(self.api_model_button, 1)
+        controls.addWidget(self.api_model_button)
 
-        controls.addSpacing(5)
+        controls.addStretch(1)
 
-        # Provider and model live in the header pill; hiding the duplicated
-        # controls keeps the composer to one quiet row.
+        # Provider and model remain the single source of truth for every visible
+        # selector; the chrome above is a view over these hidden combos.
         self.provider_combo = QComboBox()
         self.provider_combo.setObjectName("ComposerSelect")
         self.provider_combo.setMinimumWidth(112)
-        self.provider_combo.setMaximumWidth(190)
         self.provider_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.provider_combo.setToolTip("Active provider")
         self.provider_combo.currentIndexChanged.connect(self._provider_index_changed)
@@ -307,13 +301,10 @@ class Composer(QWidget):
         self.model_combo = QComboBox()
         self.model_combo.setObjectName("ComposerSelect")
         self.model_combo.setEditable(True)
-        self.model_combo.setMinimumWidth(160)
-        self.model_combo.setMaximumWidth(280)
-        self.model_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.model_combo.setToolTip("Model for the active provider")
         self.model_combo.currentTextChanged.connect(self._model_text_changed)
         self.model_combo.hide()
-        controls.addWidget(self.model_combo, 1)
+        controls.addWidget(self.model_combo)
 
         self.refresh_models_button = icon_button(
             "refresh", "Discover models for this provider", button_size=27
@@ -322,14 +313,15 @@ class Composer(QWidget):
         self.refresh_models_button.hide()
         controls.addWidget(self.refresh_models_button)
 
-        controls.addStretch(1)
-
-        self.send_button = round_button("arrow-up", "Send (Enter)", icon_color=theme.TEXT)
+        self.send_button = round_button(
+            "arrow-up", "Send (Enter)", size=30, icon_color=theme.BACKGROUND
+        )
+        self.send_button.setObjectName("SendButton")
         self.send_button.clicked.connect(self._submit)
         controls.addWidget(self.send_button)
 
         self.stop_button = round_button(
-            "stop", "Stop generating", variant="stop", icon_color=theme.BACKGROUND
+            "stop", "Stop generating", variant="stop", size=30, icon_color=theme.BACKGROUND
         )
         self.stop_button.hide()
         self.stop_button.clicked.connect(self.stop_requested)
@@ -345,23 +337,19 @@ class Composer(QWidget):
     def refresh_theme(self) -> None:
         """Re-colour the send/stop icons after a palette change."""
 
-        self.send_button.setIcon(icon("play" if self.build_intent else "arrow-up", theme.TEXT, 17))
-        self.stop_button.setIcon(icon("stop", theme.BACKGROUND, 17))
+        self.send_button.setIcon(icon("arrow-up", theme.BACKGROUND, 16))
+        self.stop_button.setIcon(icon("stop", theme.BACKGROUND, 14))
         self.refresh_models_button.setIcon(icon("refresh", theme.MUTED, 16))
-        self.api_model_button.setIcon(icon("layers", theme.accent(), 15))
-        self.intent_button.setIcon(
-            icon("bot", theme.TEXT if self.build_intent else theme.MUTED, 14)
-        )
+        self.attach_file_button.setIcon(icon("plus", theme.MUTED, 15))
         self.update()
 
     def set_model_label(self, text: str) -> None:
-        """Keep the compact API/model affordance in sync with the header."""
+        """Keep the compact model menu label in sync with the active model."""
 
         label_text = " ".join(str(text or "").split()) or "Model"
         self.api_model_button.setToolTip(f"Active model: {label_text}")
-        self.api_model_button.setText(
-            label_text if len(label_text) <= 22 else label_text[:21] + "…"
-        )
+        trimmed = label_text if len(label_text) <= 24 else label_text[:23] + "…"
+        self.api_model_button.setText(f"{trimmed}  \u2304")
 
     def attachments(self) -> list[dict[str, Any]]:
         return list(self._attachments)
@@ -503,33 +491,35 @@ class Composer(QWidget):
         selected = str(intent) if str(intent) in INTENTS else "chat"
         changed = selected != self._intent
         self._intent = selected
-        self.intent_button.blockSignals(True)
-        self.intent_button.setChecked(selected == "build")
-        self.intent_button.blockSignals(False)
-        self.intent_button.setText("Build")
+        self.intent_button.setText(
+            "Code  \u2304" if selected == "build" else "Chat  \u2304"
+        )
         self.intent_button.setToolTip(
-            "Build mode is on: this task will run as a verifiable build in this chat."
+            "Code mode: this task plans, edits and verifies files in this chat."
             if selected == "build"
-            else "Run this task as a build: plan phases, execute them and verify the result "
-            "inside this chat."
+            else "Chat mode: answer and explain without changing files."
         )
-        self.send_button.setIcon(icon("play" if selected == "build" else "arrow-up", theme.TEXT, 17))
         self.send_button.setToolTip(
-            "Start build (Enter)" if selected == "build" else "Send (Enter)"
+            "Start coding (Enter)" if selected == "build" else "Send (Enter)"
         )
-        self.intent_button.setIcon(
-            icon("bot", theme.TEXT if selected == "build" else theme.MUTED, 14)
-        )
-        self.input.setPlaceholderText(
-            BUILD_PLACEHOLDER
-            if selected == "build"
-            else MODE_PLACEHOLDERS.get(self._mode, MODE_PLACEHOLDERS["manual"])
-        )
+        self.input.setPlaceholderText(ASK_PLACEHOLDER)
         if announce and changed:
             self.intent_changed.emit(selected)
 
-    def _intent_toggled(self, checked: bool) -> None:
-        self.set_intent("build" if checked else "chat", announce=True)
+    def _open_intent_menu(self) -> None:
+        menu = QMenu(self)
+        for value, label in (("chat", "Chat"), ("build", "Code")):
+            action = menu.addAction(
+                "Chat — answer and explain"
+                if value == "chat"
+                else "Code — plan, edit and verify files"
+            )
+            action.setCheckable(True)
+            action.setChecked(self._intent == value)
+            action.triggered.connect(
+                lambda _=False, chosen=value: self.set_intent(chosen, announce=True)
+            )
+        menu.exec(self.intent_button.mapToGlobal(self.intent_button.rect().bottomLeft()))
 
     # -- modes ------------------------------------------------------------
 
@@ -539,17 +529,11 @@ class Composer(QWidget):
     def set_mode(self, mode: str) -> None:
         self._mode = str(mode) if str(mode) in MODE_PLACEHOLDERS else "manual"
         self.mode_selector.set_mode(self._mode, announce=False)
-        self.input.setPlaceholderText(
-            BUILD_PLACEHOLDER if self.build_intent else MODE_PLACEHOLDERS[self._mode]
-        )
+        self.input.setPlaceholderText(ASK_PLACEHOLDER)
 
     def _mode_selected(self, mode: str) -> None:
         self._mode = mode
-        self.input.setPlaceholderText(
-            BUILD_PLACEHOLDER
-            if self.build_intent
-            else MODE_PLACEHOLDERS.get(mode, MODE_PLACEHOLDERS["manual"])
-        )
+        self.input.setPlaceholderText(ASK_PLACEHOLDER)
         self.mode_changed.emit(mode)
 
     # -- submission ------------------------------------------------------

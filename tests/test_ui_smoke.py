@@ -27,18 +27,23 @@ def test_main_window_builds_all_pages(qapp, tmp_path):
     ctx = build_context(tmp_path / "ui.db")
     window = MainWindow(ctx)
     try:
-        assert window.stack.count() == 5
-        assert window.stack.indexOf(window.build_page) >= 0
+        assert window.stack.count() == 4
+        assert window.stack.indexOf(window.build_page) == -1
         assert window.stack.indexOf(window.project_details) >= 0
         assert window.stack.indexOf(window.terminal_page) >= 0
         assert "terminal" in window._pages
-        assert "terminal" in window.icon_rail._nav_buttons
+        assert "build" not in window._pages
+        assert window.sidebar.isHidden()
+        assert window.icon_rail.isHidden()
         assert "testing" not in window._pages
         assert len(ctx.db.list_providers()) == 11
         assert window.chat_page.composer.provider_combo.count() == len(ctx.enabled_providers())
         assert window.chat_page.conversation_id is None
         window.chat_page.new_chat()
         assert window.chat_page.title_label.text() == "New Chat"
+        assert window.chat_page.composer.input.placeholderText().startswith("Ask anything")
+        assert not window.chat_page._hero.isHidden()
+        assert window.chat_page.transcript.isHidden()
     finally:
         window.close()
 
@@ -105,9 +110,9 @@ def test_composer_send_button_requires_content(qapp):
         composer.deleteLater()
 
 
-def test_mode_selector_changes_placeholder_description_and_accent(qapp):
+def test_mode_selection_changes_accent_but_keeps_one_placeholder(qapp):
     from ui import theme
-    from ui.composer import Composer
+    from ui.composer import ASK_PLACEHOLDER, Composer
 
     composer = Composer()
     chosen: list[str] = []
@@ -116,19 +121,44 @@ def test_mode_selector_changes_placeholder_description_and_accent(qapp):
         composer.mode_selector.buttons["research"].click()
         assert composer.current_mode() == "research"
         assert chosen == ["research"]
-        assert "no changes" in composer.input.placeholderText().lower()
+        assert composer.input.placeholderText() == ASK_PLACEHOLDER
         assert theme.current_mode() == "research"
         assert theme.accent() == theme.mode_accent("research")
 
         composer.mode_selector.buttons["autonomous"].click()
         assert composer.current_mode() == "autonomous"
-        assert "verification" in composer.input.placeholderText().lower()
+        assert composer.input.placeholderText() == ASK_PLACEHOLDER
         assert theme.accent() == theme.mode_accent("autonomous")
     finally:
         composer.mode_selector.set_mode("manual", announce=False)
         theme.set_accent(theme.ACCENT)
         theme.apply_theme(qapp, theme.ACCENT)
         composer.deleteLater()
+
+
+def test_chat_corner_settings_button_sits_bottom_left(qapp, tmp_path):
+    from ui.chat_page import ChatPage
+    from ui.context import build_context
+
+    ctx = build_context(tmp_path / "corner.db")
+    page = ChatPage(ctx)
+    opened: list[str] = []
+    page.settings_requested.connect(opened.append)
+    try:
+        page.resize(1000, 700)
+        page.show()
+        qapp.processEvents()
+        assert page.settings_button.isVisible()
+        assert page.settings_button.x() == 14
+        assert page.settings_button.y() == page.height() - 44
+        assert page.mcp_button.isVisible()
+        assert page.mcp_button.x() == 14
+        assert page.mcp_button.y() == page.height() - 80
+        page.settings_button.click()
+        page.mcp_button.click()
+        assert opened == ["general", "mcp"]
+    finally:
+        page.deleteLater()
 
 
 def test_activity_states_follow_real_lifecycle(qapp):

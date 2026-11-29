@@ -22,6 +22,7 @@ class IconRail(QWidget):
     """Always-visible icon navigation; labels live in tooltips."""
 
     nav_requested = Signal(str)
+    new_chat_requested = Signal()
     settings_requested = Signal()
     theme_toggled = Signal()
     collapse_toggled = Signal()
@@ -62,6 +63,10 @@ class IconRail(QWidget):
             root.addWidget(button)
 
         root.addStretch(1)
+
+        self.new_chat_button = self._action_button("plus", "New chat")
+        self.new_chat_button.clicked.connect(self.new_chat_requested)
+        root.addWidget(self.new_chat_button)
 
         self.settings_button = self._action_button("settings", "Settings")
         self.settings_button.clicked.connect(self.settings_requested)
@@ -108,6 +113,7 @@ class IconRail(QWidget):
             icon_name = next(name for name, _t, i in NAV_ITEMS if name == key)
             button.setIcon(icon(icon_name, theme.TEXT if button.isChecked() else theme.MUTED, 19))
             button.setIconSize(QSize(19, 19))
+        self.new_chat_button.setIcon(icon("plus", theme.MUTED, 18))
         self.settings_button.setIcon(icon("settings", theme.MUTED, 18))
         self.theme_button.setIcon(icon(self._theme_icon(), theme.MUTED, 18))
         self.theme_button.setToolTip(self._theme_tooltip())

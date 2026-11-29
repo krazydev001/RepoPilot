@@ -22,14 +22,12 @@ from .about_page import AboutPage
 from .advanced_page import AdvancedPage
 from .appearance_page import AppearancePage
 from .context import AppContext
-from .git_settings_page import GitSettingsPage
 from .icons import icon, logo_pixmap
-from .mcp_page import MCPPage
-from .models_page import ModelsPage
+
+
 from .project_settings_page import ProjectSettingsPage
 from .provider_settings import ProviderSettingsPage
 from .settings_page import SettingsPage
-from .storage_page import StoragePage
 from .widgets import icon_button
 
 # group, key, label, icon
@@ -37,11 +35,9 @@ CATEGORIES = [
     ("Application", "general", "General", "settings"),
     ("Application", "appearance", "Appearance", "moon"),
     ("AI & Providers", "providers", "Providers", "key"),
-    ("AI & Providers", "models", "Models", "layers"),
-    ("Agents & MCP", "mcp", "MCP & Agents", "server"),
+
+
     ("Workspace", "projects", "Projects", "folder"),
-    ("Workspace", "git", "Git", "git-branch"),
-    ("System", "storage", "Storage & Data", "database"),
     ("System", "advanced", "Advanced", "sliders"),
     ("System", "about", "About RepoPilot", "info"),
 ]
@@ -66,11 +62,8 @@ CATEGORY_META = {
         "Credential Manager.",
         "api key endpoint connection credentials",
     ),
-    "models": (
-        "Models",
-        "Discover the models a provider offers and choose its default model.",
-        "model default discovery",
-    ),
+
+
     "mcp": (
         "MCP & Agents",
         "MCP server status, coding agents, tool availability and approvals.",
@@ -176,13 +169,11 @@ class SettingsWindow(QDialog):
 
         self.pages: dict[str, QWidget] = {}
         self.providers_page = ProviderSettingsPage(ctx)
-        self.mcp_page = MCPPage(ctx)
-        self.models_page = ModelsPage(ctx)
+
+
         self.appearance_page = AppearancePage(ctx)
         self.general_page = SettingsPage(ctx)
-        self.git_page = GitSettingsPage(ctx)
         self.projects_page = ProjectSettingsPage(ctx)
-        self.storage_page = StoragePage(ctx)
         self.advanced_page = AdvancedPage(ctx)
         self.about_page = AboutPage(ctx)
 
@@ -191,11 +182,9 @@ class SettingsWindow(QDialog):
             ("general", self.general_page),
             ("appearance", self.appearance_page),
             ("providers", self.providers_page),
-            ("models", self.models_page),
-            ("mcp", self.mcp_page),
+
+
             ("projects", self.projects_page),
-            ("git", self.git_page),
-            ("storage", self.storage_page),
             ("advanced", self.advanced_page),
             ("about", self.about_page),
         ):
@@ -213,10 +202,9 @@ class SettingsWindow(QDialog):
         self.general_page.settings_changed.connect(self.settings_changed)
         self.advanced_page.settings_changed.connect(self.settings_changed)
         self.appearance_page.appearance_changed.connect(self.appearance_changed)
-        self.models_page.models_changed.connect(self.providers_changed)
+
+
         self.projects_page.projects_changed.connect(self.projects_changed)
-        self.storage_page.settings_changed.connect(self.projects_changed)
-        self.git_page.open_git_requested.connect(self.open_git_requested)
 
         self._build_nav()
         self.show_category(DEFAULT_CATEGORY)

@@ -488,72 +488,49 @@ class MessageWidget(QWidget):
 
 
 class WelcomeView(QWidget):
-    """Empty-state welcome with working, project-aware suggestions."""
+    """The quiet, centered wordmark shown before a chat has any messages."""
 
     suggestion_requested = Signal(str)
 
+    # Historical shortcuts remain valid; the minimal screen no longer renders
+    # suggestion cards, so nothing extra competes with the composer.
     SUGGESTIONS = [
         ("bugs", "Find bugs in my code", "search"),
         ("explain", "Explain my codebase", "file-text"),
         ("feature", "Help me build a feature", "plus"),
     ]
 
-    SUGGESTION_ICON_COLORS = {
-        "bugs": "#93C5FD",
-        "explain": "#6EE7B7",
-        "feature": "#F0ABFC",
-    }
-
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._entered = False
-        self.setMaximumWidth(620)
+        self.setObjectName("WelcomeView")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 10, 24, 24)
+        layout.setContentsMargins(0, 0, 0, 34)
         layout.setSpacing(0)
 
-        title_row = QHBoxLayout()
-        title_row.setSpacing(2)
-        title_row.addStretch(1)
-        title = QLabel("RepoPilot")
-        title.setObjectName("WelcomeTitle")
-        title.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        title_row.addWidget(title)
-        title_row.addStretch(1)
-        layout.addLayout(title_row)
+        self.wordmark = QLabel("repopilot")
+        self.wordmark.setObjectName("HeroWordmark")
+        self.wordmark.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.wordmark.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        font = QFont("Segoe UI Black", 60)
+        font.setWeight(QFont.Weight.Black)
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 2)
+        self.wordmark.setFont(font)
+        layout.addWidget(self.wordmark)
+        self.refresh_theme()
 
-        layout.addSpacing(6)
-        subtitle = QLabel("Your AI-powered development workspace.")
-        subtitle.setObjectName("WelcomeSubtitle")
-        subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        subtitle.setStyleSheet(f"font-size: 11pt; color: {theme.MUTED}; background: transparent;")
-        layout.addWidget(subtitle)
-        layout.addSpacing(26)
-
-        for index, (key, text, icon_name) in enumerate(self.SUGGESTIONS):
-            button = suggestion_button(text, icon_name)
-            button.setIcon(icon(icon_name, self.SUGGESTION_ICON_COLORS.get(key, theme.MUTED), 16))
-            button.setIconSize(QSize(16, 16))
-            button.setFixedHeight(38)
-            button.setCursor(Qt.CursorShape.PointingHandCursor)
-            if index == 0:
-                button.setProperty("featured", True)
-            button.clicked.connect(lambda _=False, k=key: self.suggestion_requested.emit(k))
-            row = QHBoxLayout()
-            row.setContentsMargins(0, 0, 0, 0)
-            row.addStretch(1)
-            row.addWidget(button, 0)
-            row.addStretch(1)
-            button.setFixedWidth(430)
-            layout.addLayout(row)
-            layout.addSpacing(6)
-        layout.addStretch(1)
+    def refresh_theme(self) -> None:
+        self.wordmark.setStyleSheet(
+            f"color: {theme.with_alpha(theme.TEXT, 26)}; background: transparent;"
+        )
 
     def showEvent(self, event) -> None:  # noqa: ANN001 - Qt event
         super().showEvent(event)
         if not self._entered:
             self._entered = True
-            motion.fade_slide_in(self, offset=8, base_duration=motion.NORMAL)
+            motion.fade_slide_in(self, offset=6, base_duration=motion.NORMAL)
 
 
 class ChatView(QScrollArea):

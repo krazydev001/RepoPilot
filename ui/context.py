@@ -54,6 +54,17 @@ class AppContext:
                 provider = connected[0]
                 provider_id = str(provider["id"])
                 model = str((provider.get("config") or {}).get("default_model") or "")
+                # Auto-choose: if no default, try first cached model
+                if not model:
+                    try:
+                        import json
+                        raw = self.db.get_setting(f"models_{provider_id}", "")
+                        if raw:
+                            arr = json.loads(raw)
+                            if isinstance(arr, list) and arr:
+                                model = str(arr[0].get("id") or "")
+                    except Exception:
+                        pass
             else:
                 return None, ""
         provider = self.db.get_provider(provider_id)
@@ -61,6 +72,16 @@ class AppContext:
             return None, ""
         if not model:
             model = str((provider.get("config") or {}).get("default_model") or "")
+            if not model:
+                try:
+                    import json
+                    raw = self.db.get_setting(f"models_{provider_id}", "")
+                    if raw:
+                        arr = json.loads(raw)
+                        if isinstance(arr, list) and arr:
+                            model = str(arr[0].get("id") or "")
+                except Exception:
+                    pass
         return provider, model
 
     def set_active_model(self, provider_id: str, model: str) -> None:
@@ -98,9 +119,7 @@ class AppContext:
 def build_context(db_path=DB_PATH) -> AppContext:
     db = Database(db_path)
     secrets = SecretStore()
-    context_engine = ContextEngine(
-        int(db.get_setting("context_chars", str(CONTEXT_CHARS)) or CONTEXT_CHARS)
-    )
+    context_engine = ContextEngine(CONTEXT_CHARS)
     indexer = ProjectIndexer(db)
     chat = ChatService(db, secrets, context_engine)
     tests = TestRunner(db)

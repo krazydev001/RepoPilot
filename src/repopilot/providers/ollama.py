@@ -63,7 +63,9 @@ class OllamaAdapter(ProviderAdapter):
                 response = await client.get(f"{self.root}/api/tags", headers=self._headers())
             except httpx.HTTPError as exc:
                 raise ProviderError(
-                    f"Could not reach Ollama at {self.root}. Is it running? ({exc})",
+                    f"No Ollama detected on your computer (could not reach {self.root}). "
+                    "Install and start Ollama from https://ollama.com, then discover models again. "
+                    f"Details: {exc}",
                     code="network_error",
                 ) from exc
             if response.status_code >= 400:
@@ -111,7 +113,10 @@ class OllamaAdapter(ProviderAdapter):
                 )
             except httpx.HTTPError as exc:
                 raise ProviderError(
-                    f"Could not reach Ollama at {self.root}: {exc}", code="network_error"
+                    f"No Ollama detected on your computer (could not reach {self.root}). "
+                    "Install and start Ollama from https://ollama.com, then try again. "
+                    f"Details: {exc}",
+                    code="network_error",
                 ) from exc
             if response.status_code >= 400:
                 raise self._error_from_text(response.status_code, response.text)

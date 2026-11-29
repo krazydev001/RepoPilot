@@ -76,7 +76,7 @@ def test_attach_scan_and_pages_update(qapp, tmp_path):
         assert window.projects_page.list.count() == 1
 
         assert window.chat_page.project_id == project["id"]
-        assert window.chat_page.project_button.text().startswith("Project:")
+        assert window.chat_page.project_button.text() == project["name"]
         assert not hasattr(window, "testing_page")
         assert "testing" not in window._pages
         assert "testing" not in window.icon_rail._nav_buttons

@@ -26,6 +26,7 @@ from .icons import icon
 from .widgets import (
     confirm,
     ghost_button,
+    icon_button,
     label,
     muted,
     primary_button,
@@ -38,6 +39,7 @@ class ProjectPanel(QWidget):
     project_added = Signal(str)
     projects_changed = Signal()
     project_open_requested = Signal(str)
+    back_requested = Signal()
 
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -51,6 +53,9 @@ class ProjectPanel(QWidget):
         layout.setSpacing(14)
 
         head = QHBoxLayout()
+        self.back_button = icon_button("arrow-left", "Back to chat", size=16)
+        self.back_button.clicked.connect(self.back_requested.emit)
+        head.addWidget(self.back_button, 0, Qt.AlignmentFlag.AlignTop)
         title_column = QVBoxLayout()
         title_column.setSpacing(2)
         title_column.addWidget(label("Projects", "title"))

@@ -14,6 +14,7 @@ from repopilot.db import DatabaseInitializationError
 from . import effects, motion, theme
 from .context import build_context
 from .main_window import MainWindow
+from .setup_page import setup_is_needed
 
 
 def use_dark_title_bar(window, dark: bool | None = None) -> bool:
@@ -64,7 +65,7 @@ def run(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    theme.set_theme_mode(ctx.setting("theme_mode", "dark"))
+    theme.set_theme_mode(ctx.setting("theme_mode", "light"))
     theme.set_dynamic_accents(
         ctx.setting("dynamic_accents", "true").strip().lower() != "false"
     )
@@ -86,6 +87,8 @@ def run(argv: list[str] | None = None) -> int:
     )
 
     window = MainWindow(ctx)
+    if setup_is_needed(ctx):
+        window.show_setup()
     window.show()
     use_dark_title_bar(window)
     return app.exec()

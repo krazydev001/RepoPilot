@@ -29,6 +29,7 @@ from .icon_rail import IconRail
 from .project_details import ProjectDetailsPage
 from .project_panel import ProjectPanel
 from .settings_window import SettingsWindow
+from .setup_page import SetupPage
 from .sidebar import Sidebar
 from .system_info import format_system_info, gather_system_info
 from .terminal_page import TerminalPage
@@ -85,23 +86,25 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
+        # The minimal shell has no navigation panes. Sidebar and rail stay
+        # available as hidden, non-visual state for conversation/project lists;
+        # the workspace stack is the entire window.
         self.icon_rail = IconRail()
+        self.icon_rail.hide()
         self.sidebar = Sidebar()
+        self.sidebar.hide()
         self.stack = QStackedWidget()
-
-        # A splitter keeps the navigation panes and the workspace independent
-        # during resizes instead of letting their fixed widths collide.
-        self.shell = QSplitter(Qt.Orientation.Horizontal)
-        self.shell.setObjectName("AppShell")
-        self.shell.setChildrenCollapsible(False)
-        self.shell.setHandleWidth(1)
-        for index, widget in enumerate((self.icon_rail, self.sidebar, self.stack)):
-            self.shell.addWidget(widget)
-            self.shell.setCollapsible(index, False)
-        self.shell.setStretchFactor(0, 0)
-        self.shell.setStretchFactor(1, 0)
-        self.shell.setStretchFactor(2, 1)
-        layout.addWidget(self.shell)
+        self.shell = self.stack
+        # Setup sits in front of the workspace until a provider is usable. The
+        # page stack below keeps its own navigation so opening setup never
+        # disturbs the chat, project or terminal that was already there.
+        self.setup_page = SetupPage(ctx)
+        self.root_stack = QStackedWidget()
+        self.root_stack.setObjectName("RootStack")
+        self.root_stack.addWidget(self.setup_page)
+        self.root_stack.addWidget(self.stack)
+        self.root_stack.setCurrentWidget(self.stack)
+        layout.addWidget(self.root_stack)
         self.setCentralWidget(central)
 
         self.chat_page = ChatPage(ctx)
@@ -110,9 +113,12 @@ class MainWindow(QMainWindow):
         self.projects_page = ProjectPanel(ctx)
         self.project_details = ProjectDetailsPage(ctx)
 
+        # Builds run inline in chat; there is no separate Build workspace to
+        # navigate to. The page object remains only as a hidden backend for the
+        # build configuration dialog.
+        self.build_page.hide()
         for page in (
             self.chat_page,
-            self.build_page,
             self.terminal_page,
             self.projects_page,
             self.project_details,
@@ -120,7 +126,6 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(page)
         self._pages = {
             "chat": self.chat_page,
-            "build": self.build_page,
             "terminal": self.terminal_page,
             "projects": self.projects_page,
             "project": self.project_details,
@@ -160,6 +165,7 @@ class MainWindow(QMainWindow):
 
     def _connect(self) -> None:
         self.icon_rail.nav_requested.connect(self._rail_nav)
+        self.icon_rail.new_chat_requested.connect(self.new_chat)
         self.icon_rail.settings_requested.connect(lambda: self.open_settings("general"))
         self.icon_rail.theme_toggled.connect(self.toggle_theme)
         self.icon_rail.collapse_toggled.connect(self._toggle_sidebar)
@@ -191,6 +197,14 @@ class MainWindow(QMainWindow):
         self.chat_page.workspace_mode_changed.connect(self._workspace_mode_changed)
         self.chat_page.activity_changed.connect(self._activity_changed)
         self.chat_page.build_session_opened.connect(self._open_build_session)
+        self.chat_page.build_config_requested.connect(self.open_build_config)
+        self.chat_page.setup_requested.connect(self.show_setup)
+
+        self.setup_page.finished.connect(self._setup_finished)
+        self.setup_page.skipped.connect(self._setup_skipped)
+        self.setup_page.settings_requested.connect(
+            lambda: self.open_settings("providers")
+        )
 
         self.terminal_page.activity_changed.connect(self._activity_changed)
 
@@ -206,6 +220,8 @@ class MainWindow(QMainWindow):
         self.projects_page.project_added.connect(self._project_added)
         self.projects_page.projects_changed.connect(self._projects_changed)
         self.projects_page.project_open_requested.connect(self.open_project)
+        self.projects_page.back_requested.connect(lambda: self.show_page("chat"))
+        self.terminal_page.back_requested.connect(lambda: self.show_page("chat"))
         self.project_details.chat_requested.connect(self.start_chat_for_project)
         self.project_details.build_requested.connect(self.start_build_for_project)
         self.project_details.project_removed.connect(self._project_removed)
@@ -215,11 +231,12 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+N"), self, activated=self.new_chat)
         QShortcut(QKeySequence("Ctrl+B"), self, activated=self.new_build)
         QShortcut(QKeySequence("Ctrl+1"), self, activated=lambda: self.show_page("chat"))
-        QShortcut(QKeySequence("Ctrl+2"), self, activated=lambda: self.show_page("build"))
+        QShortcut(QKeySequence("Ctrl+2"), self, activated=self.new_build)
         QShortcut(QKeySequence("Ctrl+3"), self, activated=lambda: self.show_page("projects"))
         QShortcut(QKeySequence("Ctrl+4"), self, activated=lambda: self.show_page("terminal"))
         QShortcut(QKeySequence("Ctrl+`"), self, activated=lambda: self.show_page("terminal"))
-        QShortcut(QKeySequence("Ctrl+K"), self, activated=self.sidebar.search_button.click)
+        QShortcut(QKeySequence("Escape"), self, activated=lambda: self.show_page("chat"))
+        QShortcut(QKeySequence("Ctrl+K"), self, activated=self.chat_page._open_tools_menu)
         QShortcut(QKeySequence("Ctrl+,"), self, activated=lambda: self.open_settings("general"))
 
     def toggle_theme(self) -> None:
@@ -236,6 +253,7 @@ class MainWindow(QMainWindow):
             )
             theme.refresh_widgets()
         self.chat_page.refresh_appearance()
+        self.setup_page.refresh_theme()
         self.build_page.refresh_theme()
         self.icon_rail.refresh_theme()
         theme.apply_native_title_bar(self)
@@ -245,20 +263,38 @@ class MainWindow(QMainWindow):
 
     # -- navigation -------------------------------------------------------
 
+    def show_setup(self) -> None:
+        """Show the provider setup screen in front of the workspace."""
+
+        self.setup_page.reload()
+        self.root_stack.setCurrentWidget(self.setup_page)
+        self.setWindowTitle(f"Set up {APP_NAME}")
+        self.setup_page.focus_key()
+
+    def _setup_finished(self) -> None:
+        self._providers_changed()
+        self.root_stack.setCurrentWidget(self.stack)
+        self.chat_page._set_header()
+        toast_message(self, "RepoPilot is ready.")
+
+    def _setup_skipped(self) -> None:
+        self.ctx.db.set_settings({"setup_dismissed": "1"})
+        self.root_stack.setCurrentWidget(self.stack)
+        self.chat_page._set_header()
+        toast_message(self, "You can finish setup from the menu in the composer.")
+
     def show_page(self, key: str) -> None:
+        if self.root_stack.currentWidget() is self.setup_page:
+            self.root_stack.setCurrentWidget(self.stack)
+        if key == "build":
+            self.chat_page.composer.set_intent("build")
+            key = "chat"
         page = self._pages.get(key)
         if page is None:
             return
         if self.stack.currentWidget() is not page:
             self.stack.setCurrentWidget(page)
             motion.page_transition(page, offset=10, base_duration=motion.NORMAL)
-        self.sidebar.set_active_nav(key)
-        self.icon_rail.set_active_nav(key)
-        if key in WORKSPACE_MODES:
-            self._workspace_mode = key
-            self.chat_page.set_workspace_mode(key)
-            self.build_page.set_workspace_mode(key)
-            self.sidebar.set_workspace_mode(key)
         if key == "projects":
             self.projects_page.refresh_projects()
         elif key == "project":
@@ -267,9 +303,6 @@ class MainWindow(QMainWindow):
             self.refresh_conversations()
             self._sync_project_status()
             self.chat_page.composer.focus_input()
-        elif key == "build":
-            self.build_page.refresh_projects()
-            self._sync_project_status()
         elif key == "terminal":
             self.terminal_page.refresh_projects()
             self.terminal_page.focus_input()
@@ -284,12 +317,12 @@ class MainWindow(QMainWindow):
     def _set_workspace_mode(self, mode: str, show: bool = True) -> None:
         selected = str(mode) if str(mode) in WORKSPACE_MODES else CHAT_MODE
         self._workspace_mode = selected
-        self.chat_page.set_workspace_mode(selected)
-        self.build_page.set_workspace_mode(selected)
-        self.sidebar.set_workspace_mode(selected)
+        self.chat_page.composer.set_intent(
+            "build" if selected == BUILD_MODE else "chat"
+        )
         self.ctx.db.set_settings({"workspace_mode": selected})
         if show:
-            self.show_page(selected)
+            self.stack.setCurrentWidget(self.chat_page)
 
     def _workspace_mode_changed(self, mode: str) -> None:
         self._set_workspace_mode(mode)
@@ -298,14 +331,11 @@ class MainWindow(QMainWindow):
         self.sidebar.toggle_collapsed()
 
     def _open_build_session(self, conversation_id: str) -> None:
-        """Open the Build workspace on the session a chat process block points at."""
+        """Show the chat that owns a build; its process block is the details."""
 
-        if not conversation_id:
-            self.show_page("build")
-            return
-        self._set_workspace_mode(BUILD_MODE)
-        self.build_page.open_conversation(conversation_id)
-        self.sidebar.set_active_conversation(conversation_id)
+        self.show_page("chat")
+        if conversation_id:
+            self.chat_page.open_conversation(conversation_id)
         self._sync_project_status()
 
     def open_project(self, project_id: str) -> None:
@@ -339,12 +369,13 @@ class MainWindow(QMainWindow):
         if not project:
             toast_message(self, "That project is no longer attached.")
             return
-        self._set_workspace_mode(BUILD_MODE)
-        self.build_page.new_build()
-        self.build_page.set_project(project_id)
+        self.show_page("chat")
+        self.chat_page.new_chat()
+        self.chat_page.set_project(project_id)
+        self.chat_page.composer.set_intent("build")
         self.refresh_conversations()
         self._sync_project_status()
-        self.open_build_config()
+        toast_message(self, f"Code is ready for {project['name']}")
 
     def new_chat(self) -> None:
         self._set_workspace_mode(CHAT_MODE)
@@ -354,25 +385,42 @@ class MainWindow(QMainWindow):
         toast_message(self, "New chat")
 
     def new_build(self) -> None:
-        self._set_workspace_mode(BUILD_MODE)
-        self.build_page.new_build()
+        self.show_page("chat")
+        self.chat_page.new_chat()
+        self.chat_page.composer.set_intent("build")
+        self._workspace_mode = BUILD_MODE
+        self.ctx.db.set_settings({"workspace_mode": BUILD_MODE})
         self.refresh_conversations()
         self._sync_project_status()
-        self.open_build_config()
-        toast_message(self, "New build session")
+        toast_message(self, "Code mode on — describe what to build.")
 
     def new_project(self) -> None:
         self.show_page("projects")
         self.projects_page.attach_folder()
 
     def open_build_config(self) -> None:
-        config = self.build_page._config or self.build_page.default_config()
+        """Configure Code for the current chat without opening a build page."""
+
+        conversation_id = self.chat_page.conversation_id
+        provider_id, model = self.chat_page._current_pair()
+        if conversation_id:
+            config = self.ctx.build.get_or_default(
+                conversation_id, provider_id, model, self.chat_page.project_id
+            )
+        else:
+            config = self.build_page.default_config()
         dialog = BuildConfigDialog(self.ctx, config, self)
         dialog.create_project_requested.connect(lambda: self._create_project_for_build(dialog))
         dialog.agent_settings_requested.connect(lambda: self.open_settings("mcp"))
         self._build_config_dialog = dialog
         if dialog.exec():
-            self.build_page.apply_config(dialog.values())
+            values = dialog.values()
+            if conversation_id:
+                self.ctx.build.save(conversation_id, values)
+                self.chat_page.composer.set_intent("build")
+                toast_message(self, "Code settings saved for this chat.")
+            else:
+                self.build_page.apply_config(values)
         self._build_config_dialog = None
 
     def _create_project_for_build(self, dialog: BuildConfigDialog) -> None:
@@ -390,16 +438,8 @@ class MainWindow(QMainWindow):
         if not conversation:
             toast_message(self, "That conversation no longer exists.")
             return
-        mode = (
-            BUILD_MODE
-            if str(conversation.get("workspace_mode") or CHAT_MODE) == BUILD_MODE
-            else CHAT_MODE
-        )
-        self._set_workspace_mode(mode)
-        if mode == BUILD_MODE:
-            self.build_page.open_conversation(conversation_id)
-        else:
-            self.chat_page.open_conversation(conversation_id)
+        self.stack.setCurrentWidget(self.chat_page)
+        self.chat_page.open_conversation(conversation_id)
         self.sidebar.set_active_conversation(conversation_id)
         self._sync_project_status()
 
@@ -494,8 +534,9 @@ class MainWindow(QMainWindow):
         self.sidebar.set_projects(projects)
         if self.project_details.project_id:
             self.sidebar.set_active_project(self.project_details.project_id)
-        active = self.build_page if self.stack.currentWidget() is self.build_page else self.chat_page
-        self.sidebar.set_conversations(conversations, active.conversation_id or "")
+        self.sidebar.set_conversations(
+            conversations, self.chat_page.conversation_id or ""
+        )
 
     # -- projects ---------------------------------------------------------
 
@@ -592,6 +633,7 @@ class MainWindow(QMainWindow):
 
         invalidate_models(self.ctx)
         self.chat_page.refresh_models()
+        self.setup_page.reload()
         self.build_page._refresh_summary()
         self._update_providers()
 
@@ -609,8 +651,8 @@ class MainWindow(QMainWindow):
 
     def _activity_changed(self, state: str, detail: str) -> None:
         self.sidebar.set_activity(state, detail)
-        if state in {"ready", "error", "success", "stopped"}:
-            toast_message(self, detail or "Ready")
+        if state in {"error", "stopped"}:
+            toast_message(self, detail or "Stopped")
 
     def _update_providers(self) -> None:
         providers = self.ctx.db.list_providers()
@@ -621,14 +663,12 @@ class MainWindow(QMainWindow):
         if self.stack.currentWidget() is self.project_details:
             project_id = self.project_details.project_id
         else:
-            active = (
-                self.build_page if self.stack.currentWidget() is self.build_page else self.chat_page
-            )
-            project_id = active.project_id
+            project_id = self.chat_page.project_id
         project = self.ctx.db.get_project(project_id) if project_id else None
         self.sidebar.set_project(project)
 
     def _appearance_changed(self) -> None:
+        self.setup_page.refresh_theme()
         theme.apply_native_title_bar(self)
         if self.settings_window is not None:
             theme.apply_native_title_bar(self.settings_window)

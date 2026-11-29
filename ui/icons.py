@@ -36,6 +36,7 @@ _ICONS: dict[str, str] = {
     "info": "<circle cx='12' cy='12' r='9'/><path d='M12 11v6M12 7h.01'/>",
     "server": "<rect x='3' y='4' width='18' height='6' rx='2'/><rect x='3' y='14' width='18' height='6' rx='2'/><path d='M7 7h.01M7 17h.01'/>",
     "chevron-down": "<path d='M6 9l6 6 6-6'/>",
+    "more-horizontal": "<circle cx='5' cy='12' r='1.6'/><circle cx='12' cy='12' r='1.6'/><circle cx='19' cy='12' r='1.6'/>",
     "arrow-up": "<path d='M12 19V5M6 11l6-6 6 6'/>",
     "stop": "<rect x='7' y='7' width='10' height='10' rx='2' fill='{c}' stroke='none'/>",
     "paperclip": "<path d='M20.5 11.5l-8.9 8.9a5 5 0 01-7.1-7.1l8.5-8.5a3.3 3.3 0 014.7 4.7l-8.5 8.5a1.7 1.7 0 01-2.4-2.4l7.8-7.8'/>",

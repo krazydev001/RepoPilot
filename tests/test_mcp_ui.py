@@ -81,6 +81,65 @@ def test_connector_table_reports_real_statuses(qapp, tmp_path, monkeypatch):
         ctx.mcp.close()
 
 
+def test_detected_apps_show_install_status_and_gate_test(qapp, tmp_path, monkeypatch):
+    ctx = build_context(tmp_path / "detected-apps.db")
+    ctx.mcp.set_enabled(True)
+
+    def row(key, status, installed, configured, evidence, detail):
+        return {
+            "key": key,
+            "status": status,
+            "installed": installed,
+            "configured": configured,
+            "evidence": evidence,
+            "detail": detail,
+        }
+
+    monkeypatch.setattr(
+        ctx.mcp,
+        "detected_clients",
+        lambda: [
+            row(
+                "claude",
+                "installed",
+                True,
+                False,
+                "C:/Tools/claude.exe",
+                "claude found on PATH",
+            ),
+            row(
+                "codex",
+                "configured",
+                False,
+                True,
+                "C:/Users/me/.codex/config.toml",
+                "Configuration found, but the app or CLI was not found",
+            ),
+            row(
+                "cursor",
+                "missing",
+                False,
+                False,
+                "",
+                "No app, CLI or configuration was found on this computer",
+            ),
+        ],
+    )
+
+    page = MCPPage(ctx)
+    try:
+        assert page.installed_badge.text() == "1 installed · 1 config only"
+        assert "Installed" in page._connector_labels["claude"]["detected"].text()
+        assert "Config found" in page._connector_labels["codex"]["detected"].text()
+        assert "Not installed" in page._connector_labels["cursor"]["detected"].text()
+        assert page._connector_buttons["claude"]["test"].isEnabled()
+        assert not page._connector_buttons["codex"]["test"].isEnabled()
+        assert not page._connector_buttons["cursor"]["test"].isEnabled()
+    finally:
+        page.deleteLater()
+        ctx.mcp.close()
+
+
 def test_connector_worker_reports_action_result(qapp):
     class FakeMCP:
         def connector_test(self, key):

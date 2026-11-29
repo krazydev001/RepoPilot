@@ -146,11 +146,16 @@ async def discover_models(ctx: AppContext, provider_id: str) -> list[dict[str, A
     provider = ctx.db.get_provider(provider_id)
     if not provider:
         raise ModelDiscoveryError("Provider not found.")
-    if not provider.get("enabled"):
-        raise ModelDiscoveryError(
-            f"Enable {provider['name']} first, then discover its models."
-        )
-    adapter = get_adapter(provider, _api_key(ctx, provider))
+    # Allow discovery if enabled OR if we can authenticate (key present or optional)
+    try:
+        key = _api_key(ctx, provider)
+    except ModelDiscoveryError:
+        if not provider.get("enabled"):
+            raise ModelDiscoveryError(
+                f"Enable {provider['name']} first, then discover its models."
+            )
+        raise
+    adapter = get_adapter(provider, key)
     models = await adapter.list_models()
     payload = [model.as_dict() for model in models]
     store_models(ctx, provider_id, payload)

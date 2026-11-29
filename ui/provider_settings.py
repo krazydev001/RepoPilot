@@ -60,8 +60,8 @@ class ProviderSettingsPage(QWidget):
         self._dirty_from_load = False
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 20, 24, 20)
-        layout.setSpacing(12)
+        layout.setContentsMargins(28, 24, 28, 24)
+        layout.setSpacing(16)
 
         head = QHBoxLayout()
         title_column = QVBoxLayout()

@@ -133,27 +133,24 @@ def test_main_window_routes_build_and_chat_conversations(qapp, tmp_path, monkeyp
 
     window = MainWindow(ctx)
     try:
+        # Build sessions open in the same chat screen, in Code mode.
         window.open_conversation(build["id"])
-        assert window.stack.currentWidget() is window.build_page
-        assert window.build_page.title_label.text() == "Build session"
-        assert window.chat_page.workspace_switch.current_mode() == BUILD_MODE
-        assert window.icon_rail._nav_buttons["build"].isChecked()
-
-        window.chat_page.workspace_switch.buttons["chat"].click()
         assert window.stack.currentWidget() is window.chat_page
-        assert ctx.db.get_setting("workspace_mode") == "chat"
-
-        window.icon_rail._nav_buttons["build"].click()
-        assert window.stack.currentWidget() is window.build_page
+        assert window.chat_page.conversation_id == build["id"]
+        assert window.chat_page.title_label.text() == "Build session"
+        assert window.chat_page.composer.intent_button.text().startswith("Code")
+        assert window.build_page.isHidden()
 
         window.open_conversation(chat["id"])
         assert window.stack.currentWidget() is window.chat_page
         assert window.chat_page.conversation_id == chat["id"]
+        assert window.chat_page.composer.intent_button.text().startswith("Chat")
 
         monkeypatch.setattr(window, "open_build_config", lambda: None)
         window.new_build()
-        assert window.stack.currentWidget() is window.build_page
-        assert window.build_page.conversation_id is None
+        assert window.stack.currentWidget() is window.chat_page
+        assert window.chat_page.conversation_id is None
+        assert window.chat_page.composer.intent_button.text().startswith("Code")
         assert ctx.db.get_setting("workspace_mode") == BUILD_MODE
     finally:
         window.close()

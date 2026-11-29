@@ -66,6 +66,7 @@ class TerminalPage(QWidget):
 
     open_page_requested = Signal(str)
     activity_changed = Signal(str, str)
+    back_requested = Signal()
 
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -88,6 +89,9 @@ class TerminalPage(QWidget):
         header_layout = QHBoxLayout(header)
         header_layout.setContentsMargins(24, 14, 20, 12)
         header_layout.setSpacing(10)
+        self.back_button = icon_button("arrow-left", "Back to chat", size=16)
+        self.back_button.clicked.connect(self.back_requested.emit)
+        header_layout.addWidget(self.back_button, 0)
         head, self.title_label, self.subtitle_label = page_header(
             "Terminal",
             "Run commands inside a project folder. Output is read-only and one command runs at a time.",

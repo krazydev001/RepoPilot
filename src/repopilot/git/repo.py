@@ -29,6 +29,21 @@ def _require_gitpython():
     return git
 
 
+def is_auth_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return (
+        "authentication" in msg
+        or "could not read username" in msg
+        or "could not read password" in msg
+        or "invalid username" in msg
+        or "permission denied" in msg
+        or "403" in msg
+        or "401" in msg
+        or "terminal prompts disabled" in msg
+        or "support for password authentication was removed" in msg
+    )
+
+
 STATUS_LABELS = {
     "M": "modified",
     "A": "added",
@@ -43,6 +58,30 @@ STATUS_LABELS = {
 
 def _label(code: str) -> str:
     return STATUS_LABELS.get(code, "changed")
+
+
+def clone_repo(url: str, dest: str | Path, username: str = "", token: str = "") -> str:
+    """Clone a remote repo into dest. If username/token provided for https, inject them."""
+    git = _require_gitpython()
+    dest_path = Path(dest).expanduser().resolve()
+    if dest_path.exists() and any(dest_path.iterdir()):
+        raise GitError(f"Destination is not empty: {dest_path}")
+    clone_url = url
+    # Simple https auth injection if credentials provided
+    if username and token and url.startswith("https://"):
+        clone_url = url.replace("https://", f"https://{username}:{token}@", 1)
+    elif token and url.startswith("https://"):
+        # token as username for some providers (e.g. GitHub PAT)
+        clone_url = url.replace("https://", f"https://{token}@https://", 1) if False else url.replace("https://", f"https://{token}@", 1)
+    try:
+        git.Repo.clone_from(clone_url, str(dest_path))
+    except Exception as exc:
+        if is_auth_error(exc):
+            raise GitError(
+                "Authentication required. Please provide your Git username and access token (or password)."
+            ) from exc
+        raise GitError(f"Clone failed: {exc}") from exc
+    return str(dest_path)
 
 
 class GitRepo:
@@ -257,6 +296,11 @@ class GitRepo:
             else:
                 output = self._repo.git.push("--set-upstream", remote.name, self.branch)
         except Exception as exc:
+            if is_auth_error(exc):
+                raise GitError(
+                    "Push authentication failed. You may need to set up credentials (username/token) "
+                    "or a credential helper in Git."
+                ) from exc
             raise GitError(f"Push failed: {exc}") from exc
         return str(output)
 
@@ -271,6 +315,11 @@ class GitRepo:
         try:
             output = self._repo.git.pull(remote.name, self.branch)
         except Exception as exc:
+            if is_auth_error(exc):
+                raise GitError(
+                    "Pull/authentication failed. You may need to set up credentials (username/token) "
+                    "or a credential helper in Git."
+                ) from exc
             raise GitError(f"Pull failed: {exc}") from exc
         if "CONFLICT" in str(output):
             raise GitError(

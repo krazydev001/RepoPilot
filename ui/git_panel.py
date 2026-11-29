@@ -8,6 +8,9 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QHBoxLayout,
+    QFileDialog,
+    QInputDialog,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMessageBox,
@@ -18,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from repopilot.git import GitError, GitRepo
+from repopilot.git import GitError, GitRepo, clone_repo
 
 from . import theme
 from .context import AppContext
@@ -57,6 +60,9 @@ class GitPanel(QWidget):
         self.remote_label = muted("")
         top.addWidget(self.remote_label)
         top.addStretch(1)
+        self.clone_button = ghost_button("Clone…")
+        self.clone_button.clicked.connect(self.clone_repo_dialog)
+        top.addWidget(self.clone_button)
         self.refresh_button = ghost_button("Refresh")
         self.refresh_button.clicked.connect(self.refresh)
         top.addWidget(self.refresh_button)
@@ -142,6 +148,7 @@ class GitPanel(QWidget):
 
     def _set_enabled(self, enabled: bool) -> None:
         for widget in (
+            self.clone_button,
             self.refresh_button,
             self.stage_button,
             self.unstage_button,
@@ -379,3 +386,47 @@ class GitPanel(QWidget):
             return
         root = self._root()
         self._run(f"Loading {sha}…", lambda: GitRepo(root).show(str(sha)), self.output_view.setPlainText)
+
+    def clone_repo_dialog(self) -> None:
+        url, ok = QInputDialog.getText(self, "Clone Git repository", "Repository URL (https:// or git@):")
+        if not ok or not url.strip():
+            return
+        url = url.strip()
+        # Suggest repo folder name from URL
+        default_name = url.rstrip("/").split("/")[-1]
+        if default_name.endswith(".git"):
+            default_name = default_name[:-4]
+        parent = QFileDialog.getExistingDirectory(self, "Choose parent folder (repo will be created inside)")
+        if not parent:
+            return
+        from pathlib import Path
+        dest = str(Path(parent) / default_name)
+        # Ask if auth might be needed
+        need_auth = QMessageBox.question(
+            self,
+            "Authentication",
+            "Does this repository require authentication (username/token)?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        username, token = "", ""
+        if need_auth == QMessageBox.StandardButton.Yes:
+            username, ok1 = QInputDialog.getText(self, "Git username", "Username (or leave blank for token-only):")
+            if not ok1:
+                return
+            username = (username or "").strip()
+            token, ok2 = QInputDialog.getText(self, "Git token/password", "Personal access token or password:", QLineEdit.EchoMode.Password)
+            if not ok2:
+                return
+            token = (token or "").strip()
+            if not token:
+                QMessageBox.warning(self, "Missing token", "A token/password is required for authentication.")
+                return
+        try:
+            result = clone_repo(url, dest, username=username, token=token)
+            QMessageBox.information(self, "Clone complete", f"Cloned into:\n{result}\n\nYou can attach this folder as a project.")
+            self.output_view.setPlainText(f"Cloned {url} into {result}")
+        except GitError as e:
+            QMessageBox.critical(self, "Clone failed", str(e))
+        except Exception as e:
+            QMessageBox.critical(self, "Clone failed", str(e))
