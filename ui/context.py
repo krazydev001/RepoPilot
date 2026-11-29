@@ -76,6 +76,24 @@ class AppContext:
     def secret_backend(self) -> str:
         return self.secrets.backend_name()
 
+    def build_engine(self):
+        """One build engine wired with the shared services.
+
+        The Build workspace and a build started from chat must use the same
+        engine configuration, so it is constructed here instead of per page.
+        """
+
+        from repopilot.build_engine import BuildEngine
+
+        return BuildEngine(
+            self.db,
+            self.secrets,
+            self.mcp,
+            self.indexer,
+            self.test_runner,
+            context_engine=self.context_engine,
+        )
+
 
 def build_context(db_path=DB_PATH) -> AppContext:
     db = Database(db_path)

@@ -612,6 +612,22 @@ class ChatView(QScrollArea):
         self._scroll_to_bottom(force=True)
         return widget
 
+    def add_block(self, widget: QWidget) -> QWidget:
+        """Insert a full-width inline block (a live build process) in order."""
+
+        self._remove_empty_state()
+        row = QWidget()
+        line = QHBoxLayout(row)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(0)
+        line.addStretch(1)
+        line.addWidget(widget, 8, Qt.AlignmentFlag.AlignTop)
+        line.addStretch(1)
+        self._layout.addWidget(row)
+        self._layout.setStretch(0, 1)
+        self._scroll_to_bottom(force=True)
+        return row
+
     def _make_widget(self, message: dict[str, Any]) -> MessageWidget:
         widget = MessageWidget(message)
         widget.regenerate_requested.connect(self.regenerate_requested)
@@ -633,8 +649,8 @@ class ChatView(QScrollArea):
             line.addStretch(1)
             line.addWidget(widget, 8, Qt.AlignmentFlag.AlignTop)
             line.addStretch(1)
-        # Index 0 is the single expanding spacer; messages are inserted after it.
-        self._layout.insertWidget(min(1, self._layout.count()), row)
+        # Index 0 is the single expanding spacer; messages follow it in order.
+        self._layout.addWidget(row)
         self._layout.setStretch(0, 1)
 
     # -- empty state -----------------------------------------------------

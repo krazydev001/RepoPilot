@@ -27,9 +27,12 @@ def test_main_window_builds_all_pages(qapp, tmp_path):
     ctx = build_context(tmp_path / "ui.db")
     window = MainWindow(ctx)
     try:
-        assert window.stack.count() == 4
+        assert window.stack.count() == 5
         assert window.stack.indexOf(window.build_page) >= 0
         assert window.stack.indexOf(window.project_details) >= 0
+        assert window.stack.indexOf(window.terminal_page) >= 0
+        assert "terminal" in window._pages
+        assert "terminal" in window.icon_rail._nav_buttons
         assert "testing" not in window._pages
         assert len(ctx.db.list_providers()) == 11
         assert window.chat_page.composer.provider_combo.count() == len(ctx.enabled_providers())

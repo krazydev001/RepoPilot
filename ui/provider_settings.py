@@ -26,7 +26,13 @@ from repopilot.secrets_store import SecretStoreError
 
 from . import theme
 from .context import AppContext
-from .models import cached_models, discover_models
+from .models import (
+    cached_models,
+    discover_models,
+    provider_model_choices,
+    provider_status,
+    provider_status_color,
+)
 from .widgets import (
     badge,
     card,
@@ -204,19 +210,14 @@ class ProviderSettingsPage(QWidget):
         self.list.blockSignals(True)
         self.list.clear()
         for provider in providers:
-            has_key = False
-            try:
-                has_key = self.ctx.secrets.has_key(provider["id"])
-            except SecretStoreError:
-                has_key = False
-            suffix = " · on" if provider.get("enabled") else " · off"
-            if not has_key and not key_is_optional(provider):
-                suffix += " · no key"
+            status = provider_status(self.ctx, provider)
+            suffix = {
+                "connected": " · connected",
+                "key required": " · no key",
+                "disconnected": " · off",
+            }.get(status, f" · {status}")
             item = QListWidgetItem(f"{provider['name']}{suffix}")
-            item.setToolTip(
-                f"{provider['name']}\n"
-                + ("API key saved" if has_key else ("No key required" if key_is_optional(provider) else "No API key"))
-            )
+            item.setToolTip(f"{provider['name']}\nConnection: {status}")
             item.setData(Qt.ItemDataRole.UserRole, provider["id"])
             self.list.addItem(item)
             if select and provider["id"] == select:
@@ -239,10 +240,11 @@ class ProviderSettingsPage(QWidget):
         self.name_edit.setText(str(provider.get("name") or ""))
         self.base_url_edit.setText(str(provider.get("base_url") or ""))
         enabled = bool(provider.get("enabled"))
+        status = provider_status(self.ctx, provider)
         self.enabled_check.setChecked(enabled)
-        self.status_label.setText("Connected" if enabled else "Disconnected")
+        self.status_label.setText(status.capitalize())
         self.status_label.setStyleSheet(
-            f"color: {theme.SUCCESS if enabled else theme.WARNING};"
+            f"color: {provider_status_color(self.ctx, provider)};"
         )
 
         self.key_edit.clear()
@@ -270,15 +272,21 @@ class ProviderSettingsPage(QWidget):
         self.docs_label.setText(f"Documentation: {docs}" if docs else "")
 
         models = cached_models(self.ctx, provider["id"])
-        self.models_list.setPlainText("\n".join(str(m.get("id")) for m in models))
+        saved_default = str(defaults.get("default_model") or "")
+        self.models_list.setPlainText(
+            "\n".join(str(m.get("id")) for m in models)
+            if models
+            else "No models discovered yet. Use Discover models to list them, "
+            "or type a model id as the default."
+        )
         self.default_model_combo.blockSignals(True)
         self.default_model_combo.clear()
-        self.default_model_combo.addItems([str(m.get("id")) for m in models if m.get("id")])
-        saved_default = str(defaults.get("default_model") or "")
-        if saved_default:
-            self.default_model_combo.setCurrentText(saved_default)
-        else:
-            self.default_model_combo.setCurrentText("")
+        # The saved default and any discovered model stay selectable, and the
+        # editable combo accepts a custom id that survives every reload.
+        self.default_model_combo.addItems(
+            provider_model_choices(self.ctx, str(provider["id"]), saved_default)
+        )
+        self.default_model_combo.setCurrentText(saved_default)
         self.default_model_combo.blockSignals(False)
         self.test_result.setText("")
         self.error_label.setVisible(False)

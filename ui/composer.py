@@ -30,6 +30,11 @@ MODE_PLACEHOLDERS = {
     "autonomous": "Describe the outcome. Get a complete fix plan with verification steps.",
 }
 
+BUILD_PLACEHOLDER = (
+    "Describe the build task. It runs as a verifiable build and streams into this chat."
+)
+INTENTS = ("chat", "build")
+
 
 class _Input(QPlainTextEdit):
     """Enter sends, Shift+Enter inserts a newline, auto-grows up to a limit."""
@@ -186,6 +191,7 @@ class Composer(QWidget):
     provider_changed = Signal(str)
     model_changed = Signal(str)
     mode_changed = Signal(str)
+    intent_changed = Signal(str)
     refresh_models_requested = Signal()
     model_requested = Signal()
 
@@ -195,6 +201,8 @@ class Composer(QWidget):
         self._attachments: list[dict[str, Any]] = []
         self._streaming = False
         self._mode = "manual"
+        self._intent = "chat"
+        self._locked = False
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
 
         outer = QVBoxLayout(self)
@@ -244,6 +252,22 @@ class Composer(QWidget):
 
         controls = QHBoxLayout()
         controls.setSpacing(4)
+
+        # Chat vs Build is a first-class choice where the user actually types, so
+        # a build can be started from chat without hunting for another page.
+        self.intent_button = QPushButton("Build")
+        self.intent_button.setObjectName("IntentButton")
+        self.intent_button.setProperty("variant", "intent")
+        self.intent_button.setCheckable(True)
+        self.intent_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.intent_button.setIcon(icon("bot", theme.MUTED, 14))
+        self.intent_button.setIconSize(QSize(14, 14))
+        self.intent_button.setToolTip(
+            "Run this task as a build: plan phases, execute them and verify the result "
+            "inside this chat."
+        )
+        self.intent_button.toggled.connect(self._intent_toggled)
+        controls.addWidget(self.intent_button)
 
         self.attach_file_button = icon_button("paperclip", "Attach files", button_size=29)
         self.attach_file_button.clicked.connect(self.attach_files_requested)
@@ -321,10 +345,13 @@ class Composer(QWidget):
     def refresh_theme(self) -> None:
         """Re-colour the send/stop icons after a palette change."""
 
-        self.send_button.setIcon(icon("arrow-up", theme.TEXT, 17))
+        self.send_button.setIcon(icon("play" if self.build_intent else "arrow-up", theme.TEXT, 17))
         self.stop_button.setIcon(icon("stop", theme.BACKGROUND, 17))
         self.refresh_models_button.setIcon(icon("refresh", theme.MUTED, 16))
         self.api_model_button.setIcon(icon("layers", theme.accent(), 15))
+        self.intent_button.setIcon(
+            icon("bot", theme.TEXT if self.build_intent else theme.MUTED, 14)
+        )
         self.update()
 
     def set_model_label(self, text: str) -> None:
@@ -463,6 +490,47 @@ class Composer(QWidget):
         if text.strip():
             self.model_changed.emit(text.strip())
 
+    # -- chat / build intent ----------------------------------------------
+
+    @property
+    def build_intent(self) -> bool:
+        return self._intent == "build"
+
+    def current_intent(self) -> str:
+        return self._intent
+
+    def set_intent(self, intent: str, announce: bool = False) -> None:
+        selected = str(intent) if str(intent) in INTENTS else "chat"
+        changed = selected != self._intent
+        self._intent = selected
+        self.intent_button.blockSignals(True)
+        self.intent_button.setChecked(selected == "build")
+        self.intent_button.blockSignals(False)
+        self.intent_button.setText("Build")
+        self.intent_button.setToolTip(
+            "Build mode is on: this task will run as a verifiable build in this chat."
+            if selected == "build"
+            else "Run this task as a build: plan phases, execute them and verify the result "
+            "inside this chat."
+        )
+        self.send_button.setIcon(icon("play" if selected == "build" else "arrow-up", theme.TEXT, 17))
+        self.send_button.setToolTip(
+            "Start build (Enter)" if selected == "build" else "Send (Enter)"
+        )
+        self.intent_button.setIcon(
+            icon("bot", theme.TEXT if selected == "build" else theme.MUTED, 14)
+        )
+        self.input.setPlaceholderText(
+            BUILD_PLACEHOLDER
+            if selected == "build"
+            else MODE_PLACEHOLDERS.get(self._mode, MODE_PLACEHOLDERS["manual"])
+        )
+        if announce and changed:
+            self.intent_changed.emit(selected)
+
+    def _intent_toggled(self, checked: bool) -> None:
+        self.set_intent("build" if checked else "chat", announce=True)
+
     # -- modes ------------------------------------------------------------
 
     def current_mode(self) -> str:
@@ -471,11 +539,17 @@ class Composer(QWidget):
     def set_mode(self, mode: str) -> None:
         self._mode = str(mode) if str(mode) in MODE_PLACEHOLDERS else "manual"
         self.mode_selector.set_mode(self._mode, announce=False)
-        self.input.setPlaceholderText(MODE_PLACEHOLDERS[self._mode])
+        self.input.setPlaceholderText(
+            BUILD_PLACEHOLDER if self.build_intent else MODE_PLACEHOLDERS[self._mode]
+        )
 
     def _mode_selected(self, mode: str) -> None:
         self._mode = mode
-        self.input.setPlaceholderText(MODE_PLACEHOLDERS.get(mode, MODE_PLACEHOLDERS["manual"]))
+        self.input.setPlaceholderText(
+            BUILD_PLACEHOLDER
+            if self.build_intent
+            else MODE_PLACEHOLDERS.get(mode, MODE_PLACEHOLDERS["manual"])
+        )
         self.mode_changed.emit(mode)
 
     # -- submission ------------------------------------------------------
@@ -493,6 +567,36 @@ class Composer(QWidget):
         self.input.setFixedHeight(34)
         self._sync_height()
 
+    def set_locked(self, locked: bool) -> None:
+        """Disable input while a build controls the conversation.
+
+        Unlike :meth:`set_streaming` this keeps the send button visible, so the
+        composer looks busy rather than like it mid-response.
+        """
+
+        self._locked = bool(locked)
+        self.input.setReadOnly(self._locked)
+        self.input.setEnabled(not self._locked)
+        self.attach_file_button.setEnabled(not self._locked)
+        self.attach_folder_button.setEnabled(not self._locked)
+        self.intent_button.setEnabled(not self._locked)
+        self.provider_combo.setEnabled(not self._locked)
+        self.model_combo.setEnabled(not self._locked)
+        self.refresh_models_button.setEnabled(
+            bool(self.current_provider_id()) and not self._locked and not self._streaming
+        )
+        self.send_button.setToolTip(
+            "A build is running in this chat · use the process block to pause or stop it"
+            if self._locked
+            else "Start build (Enter)"
+            if self.build_intent
+            else "Send (Enter)"
+        )
+        self._update_send_state()
+
+    def is_locked(self) -> bool:
+        return self._locked
+
     def set_streaming(self, streaming: bool) -> None:
         was_streaming = self._streaming
         self._streaming = streaming
@@ -507,11 +611,14 @@ class Composer(QWidget):
         self.refresh_models_button.setEnabled(bool(self.current_provider_id()) and not streaming)
         self.provider_combo.setEnabled(not streaming)
         self.model_combo.setEnabled(not streaming)
+        self.intent_button.setEnabled(not streaming)
         self._update_send_state()
 
     def _update_send_state(self) -> None:
         has_content = bool(self.input.toPlainText().strip()) or bool(self._attachments)
-        self.send_button.setEnabled(has_content and not self._streaming)
+        self.send_button.setEnabled(
+            has_content and not self._streaming and not self._locked
+        )
 
     def _sync_height(self) -> None:
         # The shell layout owns the height; forcing a pixel value clipped the

@@ -70,6 +70,28 @@ PROJECT_CONTEXT_BUDGET = 45_000
 FILE_CONTEXT_BUDGET = 60_000
 MAX_RESULT_RECORDS = 60
 
+# A single model request may not hang the loop forever. Provider hiccups are
+# retried with backoff and are always logged, never swallowed silently.
+MODEL_TIMEOUT_SECONDS = 240.0
+RETRY_ATTEMPTS = 3
+RETRY_BASE_DELAY = 1.0
+
+_TRANSIENT_MARKERS = (
+    "timeout",
+    "timed out",
+    "connection",
+    "network",
+    "temporarily",
+    "overloaded",
+    "rate limit",
+    "too many requests",
+    "429",
+    "500",
+    "502",
+    "503",
+    "504",
+)
+
 _FILE_TOKEN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./\\-]*\.[A-Za-z0-9]{1,10}")
 _FINAL_STATUSES = {"completed", "completed_with_issues", "partially_completed", "failed"}
 
@@ -171,6 +193,9 @@ class BuildEngine:
         adapter_factory=get_adapter,
         max_attempts: int = MAX_PHASE_ATTEMPTS,
         auto_run_tests: bool = True,
+        model_timeout: float = MODEL_TIMEOUT_SECONDS,
+        retry_attempts: int = RETRY_ATTEMPTS,
+        retry_base_delay: float = RETRY_BASE_DELAY,
     ) -> None:
         self.db = db
         self.secrets = secrets
@@ -183,6 +208,10 @@ class BuildEngine:
         self.agent = MCPAgentChannel(mcp)
         self.model_executor = ModelExecutor(secrets, adapter_factory)
         self._build = BuildService(db)
+        self.model_timeout = max(5.0, float(model_timeout))
+        self.retry_attempts = max(1, int(retry_attempts))
+        self.retry_base_delay = max(0.0, float(retry_base_delay))
+        self._pending_events: list[BuildEvent] = []
 
     # -- session state -----------------------------------------------------
 
@@ -335,48 +364,185 @@ class BuildEngine:
         phases = (state.get("plan") or {}).get("phases") or []
         return _event("progress", **progress(phases))
 
+    # -- model calls: timeout, retry and visible retry status ---------------
+
+    async def _complete(
+        self,
+        state: dict[str, Any] | None,
+        provider: dict[str, Any],
+        model: str,
+        system: str,
+        prompt: str,
+        max_tokens: int,
+        *,
+        attempts: int | None = None,
+    ) -> str:
+        """Call the planner model with a timeout and bounded retry/backoff.
+
+        Transient failures (timeouts, network and provider 5xx/429 answers) are
+        retried; each retry is recorded as a log event so the interface shows
+        that the build is waiting rather than stuck.
+        """
+
+        total = max(1, int(attempts if attempts is not None else self.retry_attempts))
+        last: Exception | None = None
+        for attempt in range(1, total + 1):
+            try:
+                return await asyncio.wait_for(
+                    self.model_executor.complete(
+                        provider, model, system, prompt, max_tokens
+                    ),
+                    timeout=self.model_timeout,
+                )
+            except asyncio.TimeoutError:
+                last = AgentError(
+                    f"The model request timed out after {self.model_timeout:.0f}s."
+                )
+            except (AgentError, ProviderError) as exc:
+                last = exc
+                if not self._is_transient(exc):
+                    raise
+            if attempt >= total:
+                break
+            delay = min(8.0, self.retry_base_delay * (2 ** (attempt - 1)))
+            if state is not None:
+                self._pending_events.append(
+                    self._log(
+                        state,
+                        "warn",
+                        f"Model request failed ({last}); retrying {attempt + 1}/{total} "
+                        f"in {delay:.1f}s.",
+                    )
+                )
+            if delay:
+                await asyncio.sleep(delay)
+        raise last or AgentError("The model request failed.")
+
+    @staticmethod
+    def _is_transient(error: Exception) -> bool:
+        message = str(error or "").strip().lower()
+        return any(marker in message for marker in _TRANSIENT_MARKERS)
+
+    def _take_retry_events(self) -> list[BuildEvent]:
+        events, self._pending_events = self._pending_events, []
+        return events
+
+    # -- recovery ----------------------------------------------------------
+
+    def fail_session(
+        self,
+        conversation_id: str,
+        message: str,
+        phase_id: str = "",
+    ) -> dict[str, Any] | None:
+        """Persist a clean, final failure so the UI can never stay "running"."""
+
+        state = self.session(conversation_id)
+        if state is None:
+            return None
+        detail = str(message or "The build failed.").strip()[:2000]
+        log = list(state.get("log") or [])
+        log.append({"at": now_iso(), "level": "error", "message": detail})
+        state["log"] = log[-LOG_LIMIT:]
+        state["error"] = detail
+        state["status"] = "failed"
+        state["current_phase"] = ""
+        phases = list((state.get("plan") or {}).get("phases") or [])
+        target = phase_by_id(phases, phase_id) if phase_id else None
+        if target is None:
+            target = next(
+                (phase for phase in phases if phase.get("status") == RUNNING), None
+            )
+        if target is not None:
+            target["status"] = BLOCKED if target.get("attempts") else FAILED
+            target["last_error"] = detail[:1200]
+        state["checkpoint"] = {
+            "phase_id": str((target or {}).get("id") or ""),
+            "attempt": int((target or {}).get("attempts") or 0),
+            "at": now_iso(),
+            "status": "failed",
+        }
+        self._save(state)
+        return state
+
     # -- public loop -------------------------------------------------------
 
     async def run(
         self, conversation_id: str, controls: BuildControls | None = None
     ) -> AsyncIterator[BuildEvent]:
-        """Yield orchestration events until the build stops, pauses or finishes."""
+        """Yield orchestration events until the build stops, pauses or finishes.
+
+        This wrapper guarantees that an unexpected engine error still produces a
+        final ``done`` event and a persisted terminal status, so a worker crash
+        can never leave the interface showing an endless running build.
+        """
 
         controls = controls or BuildControls()
+        try:
+            async for event in self._run_session(conversation_id, controls):
+                yield event
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # pragma: no cover - defensive recovery path
+            detail = f"The build stopped unexpectedly: {str(exc) or exc.__class__.__name__}"
+            state = self.session(conversation_id)
+            if state is None:
+                yield _event("error", message=detail)
+                yield _event("done", status="failed", summary=detail)
+                return
+            self.fail_session(conversation_id, detail)
+            yield _event("error", message=detail)
+            yield self._progress(state)
+            yield _event("done", status="failed", summary=detail)
+
+    async def _run_session(
+        self, conversation_id: str, controls: BuildControls
+    ) -> AsyncIterator[BuildEvent]:
+        """The real orchestration loop used by :meth:`run`."""
         try:
             state = self.session(conversation_id) or self.create_session(conversation_id)
             self._refresh_config(state)
         except BuildEngineError as exc:
             yield _event("error", message=str(exc))
+            yield _event("done", status="failed", summary=str(exc))
             return
 
+        state["error"] = ""
         config = state.get("config") or {}
         provider = self.db.get_provider(str(config.get("planner_provider_id") or ""))
         if not provider or not provider.get("enabled"):
-            yield self._status(state, "failed")
-            yield _event(
-                "error",
-                message=(
-                    "The planner provider saved for this build is missing or disabled. "
-                    "Reconnect it in Settings → AI Providers and configure the build again."
-                ),
+            message = (
+                "The planner provider saved for this build is missing or disabled. "
+                "Reconnect it in Settings → AI Providers and configure the build again."
             )
+            self.fail_session(conversation_id, message)
+            yield self._status(state, "failed")
+            yield _event("error", message=message)
+            yield _event("done", status="failed", summary=message)
             return
         model = str(config.get("planner_model") or "").strip()
         if not model:
+            message = "This build has no planner model saved."
+            self.fail_session(conversation_id, message)
             yield self._status(state, "failed")
-            yield _event("error", message="This build has no planner model saved.")
+            yield _event("error", message=message)
+            yield _event("done", status="failed", summary=message)
             return
         project = self.db.get_project(str(config.get("project_id") or ""))
         if not project:
+            message = "The project for this build is no longer attached."
+            self.fail_session(conversation_id, message)
             yield self._status(state, "failed")
-            yield _event("error", message="The project for this build is no longer attached.")
+            yield _event("error", message=message)
+            yield _event("done", status="failed", summary=message)
             return
         try:
             WorkspaceFileAdapter(project["root_path"])
         except WorkspaceError as exc:
+            self.fail_session(conversation_id, str(exc))
             yield self._status(state, "failed")
             yield _event("error", message=str(exc))
+            yield _event("done", status="failed", summary=str(exc))
             return
 
         yield self._status(state, "planning" if not state.get("plan") else "running")
@@ -390,10 +556,17 @@ class BuildEngine:
             try:
                 plan = await self._build_plan(state, provider, model, project)
             except (AgentError, PlanError, ProviderError) as exc:
+                for event in self._take_retry_events():
+                    yield event
+                message = f"Planning failed: {exc}"
+                self.fail_session(conversation_id, message)
                 state["error"] = str(exc)
                 yield self._status(state, "failed")
-                yield _event("error", message=f"Planning failed: {exc}")
+                yield _event("error", message=message)
+                yield _event("done", status="failed", summary=message)
                 return
+            for event in self._take_retry_events():
+                yield event
             state["plan"] = plan
             state["status"] = "running"
             self._save(state)
@@ -490,7 +663,7 @@ class BuildEngine:
             requested_phase_count=requested,
             project_name=str(project.get("name") or ""),
         )
-        text = await self.model_executor.complete(provider, model, PLANNER_RULES, prompt, 8000)
+        text = await self._complete(state, provider, model, PLANNER_RULES, prompt, 8000)
         plan = parse_plan(text, requested)
         if requested and plan["phase_count"] != requested:
             correction = (
@@ -499,7 +672,8 @@ class BuildEngine:
                 f"{requested} phases and the same JSON schema."
             )
             try:
-                retried = await self.model_executor.complete(
+                retried = await self._complete(
+                    state,
                     provider,
                     model,
                     PLANNER_RULES,
@@ -630,6 +804,8 @@ class BuildEngine:
                 phase_prompt = await self._generate_prompt(
                     state, phase, provider, model, project, failure_context
                 )
+                for event in self._take_retry_events():
+                    yield event
                 yield _event(
                     "prompt",
                     phase_id=phase["id"],
@@ -652,6 +828,8 @@ class BuildEngine:
                 source, agent_text = await self._execute_prompt(
                     state, phase, phase_prompt, profile, provider, model, project
                 )
+                for event in self._take_retry_events():
+                    yield event
                 result = _parse_execution(agent_text)
                 yield self._log(
                     state,
@@ -711,6 +889,8 @@ class BuildEngine:
 
             yield self._log(state, "planner", "Verifying the observed result.")
             verification = await self._verify_phase(state, phase, result, evidence, provider, model)
+            for event in self._take_retry_events():
+                yield event
             phase["verification"] = verification
             yield _event(
                 "verification",
@@ -869,7 +1049,7 @@ class BuildEngine:
             state.get("known_errors") or [],
             failure_context,
         )
-        text = await self.model_executor.complete(provider, model, PLANNER_RULES, prompt, 8000)
+        text = await self._complete(state, provider, model, PLANNER_RULES, prompt, 8000)
         payload = extract_json(text)
         if not isinstance(payload, dict) or not str(payload.get("prompt") or "").strip():
             if isinstance(payload, str) and payload.strip():
@@ -915,7 +1095,7 @@ class BuildEngine:
             observed,
             "" if phase.get("attempts", 0) <= 1 else str(phase.get("last_error") or ""),
         )
-        text = await self.model_executor.complete(provider, model, EXECUTOR_RULES, request, 12000)
+        text = await self._complete(state, provider, model, EXECUTOR_RULES, request, 12000)
         return WORKSPACE_SOURCE, text
 
     def _apply_changes(
@@ -1189,12 +1369,14 @@ class BuildEngine:
     ) -> dict[str, Any]:
         fallback = self._evidence_verdict(result, evidence)
         try:
-            text = await self.model_executor.complete(
+            text = await self._complete(
+                state,
                 provider,
                 model,
                 VERIFIER_RULES,
                 verification_request(phase, result, evidence),
                 4000,
+                attempts=2,
             )
             payload = extract_json(text)
             if not isinstance(payload, dict):
@@ -1313,18 +1495,22 @@ class BuildEngine:
         files = {key: applied.get(key) or [] for key in ("created", "modified", "deleted")}
         markdown = ""
         try:
-            text = await self.model_executor.complete(
+            text = await self._complete(
+                state,
                 self.db.get_provider(str(config.get("planner_provider_id") or "")) or {},
                 str(config.get("planner_model") or ""),
                 PLANNER_RULES,
                 phase_report_request(phase, result, verification, files, result.get("tests")),
                 3000,
+                attempts=1,
             )
             payload = extract_json(text)
             if isinstance(payload, dict):
                 markdown = str(payload.get("markdown") or "")
         except Exception:
             markdown = ""
+        for event in self._take_retry_events():
+            yield event
         if not markdown.strip():
             markdown = phase_report_markdown(phase, result, verification, files)
         state.setdefault("reports", []).append(
@@ -1418,7 +1604,8 @@ class BuildEngine:
         }
         verdict = dict(fallback_detail)
         try:
-            text = await self.model_executor.complete(
+            text = await self._complete(
+                state,
                 provider,
                 model,
                 VERIFIER_RULES,
@@ -1426,6 +1613,7 @@ class BuildEngine:
                     str(state.get("task") or ""), str(plan.get("summary") or ""), phases, evidence
                 ),
                 4000,
+                attempts=2,
             )
             payload = extract_json(text)
             if isinstance(payload, dict):
@@ -1450,6 +1638,8 @@ class BuildEngine:
                 *verdict["integration_notes"],
                 f"Final model judgement unavailable: {exc}",
             ]
+        for event in self._take_retry_events():
+            yield event
 
         # Verified facts always win over an optimistic model answer.
         any_completed = any(item.get("status") == COMPLETED for item in phases)
@@ -1508,7 +1698,8 @@ class BuildEngine:
         if config.get("generate_reports") and config.get("report_frequency") == "final":
             markdown = ""
             try:
-                text = await self.model_executor.complete(
+                text = await self._complete(
+                    state,
                     provider,
                     model,
                     PLANNER_RULES,
@@ -1528,6 +1719,8 @@ class BuildEngine:
                     markdown = str(payload.get("markdown") or "")
             except Exception:
                 markdown = ""
+            for event in self._take_retry_events():
+                yield event
             if not markdown.strip():
                 markdown = final_report_markdown(state, verdict, tests)
             state["final_report"] = markdown

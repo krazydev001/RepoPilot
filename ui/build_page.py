@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import os
+import time
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QDialog,
@@ -45,10 +46,17 @@ from repopilot.defaults import DEFAULT_MODE
 
 from . import theme
 from .build_worker import BuildWorker
+from .build_status import is_stale, stale_message
 from .context import AppContext
 from .icons import icon
 from .widgets import confirm, muted, primary_button, section, toast_message
 from .workspace_switch import WorkspaceSwitch
+
+
+def status_line(status: str, stale: bool = False) -> str:
+    if stale:
+        return "No active worker is driving this build. Resume from the checkpoint or stop it."
+    return STATUS_LABELS.get(str(status or ""), str(status or "No plan yet"))
 
 
 def _phase_color(state: str) -> str:
@@ -113,6 +121,11 @@ class BuildPage(QWidget):
         self._worker: BuildWorker | None = None
         self._current_prompt = ""
         self._pending_pause = False
+        self._last_event = 0.0
+        self._watchdog = QTimer(self)
+        self._watchdog.setInterval(5000)
+        self._watchdog.timeout.connect(self._check_watchdog)
+        self._session_stale = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -158,6 +171,21 @@ class BuildPage(QWidget):
         body_layout.setContentsMargins(24, 18, 24, 12)
         body_layout.setSpacing(14)
         body_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        self.error_banner = QFrame()
+        self.error_banner.setObjectName("BuildInfoCard")
+        error_layout = QVBoxLayout(self.error_banner)
+        error_layout.setContentsMargins(14, 10, 14, 10)
+        error_layout.setSpacing(2)
+        error_title = QLabel("Build needs attention")
+        error_title.setObjectName("BuildEmptyTitle")
+        error_layout.addWidget(error_title)
+        self.error_label = QLabel("")
+        self.error_label.setWordWrap(True)
+        self.error_label.setStyleSheet(f"color: {theme.DANGER}; font-size: 9pt;")
+        error_layout.addWidget(self.error_label)
+        self.error_banner.setVisible(False)
+        body_layout.addWidget(self.error_banner)
 
         # -- configuration summary ----------------------------------------
         body_layout.addWidget(section("SESSION CONFIGURATION"))
@@ -597,13 +625,30 @@ class BuildPage(QWidget):
         phases = list(plan.get("phases") or [])
         status = str(session.get("status") or ("idle" if not session else ""))
         running = self._worker is not None
+        self._session_stale = bool(session) and not running and is_stale(session)
 
         label = STATUS_LABELS.get(status, "Configured") if session else STATUS_LABELS["idle"]
+        if self._session_stale:
+            label = "Interrupted"
+            self._show_error(stale_message(session))
+        elif str(session.get("error") or "") and status in {"failed", "blocked"}:
+            self._show_error(str(session.get("error")))
+        elif status in {
+            "completed",
+            "completed_with_issues",
+            "partially_completed",
+            "paused",
+            "stopped",
+            "running",
+            "planning",
+        }:
+            self.error_banner.setVisible(False)
         self.status_pill.setText(label)
         self.status_pill.setStyleSheet(
             f"color: {self._status_color(status)}; font-weight: 600;"
         )
         self.meta_label.setText(f"Build workspace · {str(label).lower()}")
+        self.meta_label.setToolTip(status_line(status, self._session_stale))
 
         if phases:
             counts = progress(phases)
@@ -794,6 +839,9 @@ class BuildPage(QWidget):
         self.resume_button.setVisible(bool(session))
         self.resume_button.setEnabled(bool(session) and not running)
         self.resume_button.setText("Resume build" if has_plan else "Start build")
+        if self._session_stale:
+            self.resume_button.setText("Resume build")
+            self.resume_button.setToolTip("Continue from the last verified checkpoint")
         self.pause_button.setEnabled(running and not self._pending_pause)
         self.stop_button.setEnabled(running)
         self.retry_button.setEnabled(not running and has_failed)
@@ -805,14 +853,7 @@ class BuildPage(QWidget):
     # -- build lifecycle ---------------------------------------------------
 
     def _engine(self) -> BuildEngine:
-        return BuildEngine(
-            self.ctx.db,
-            self.ctx.secrets,
-            self.ctx.mcp,
-            self.ctx.indexer,
-            self.ctx.test_runner,
-            context_engine=self.ctx.context_engine,
-        )
+        return self.ctx.build_engine()
 
     def start_build(self) -> None:
         if self._worker:
@@ -893,7 +934,11 @@ class BuildPage(QWidget):
         self._worker = worker
         self._pending_pause = False
         self._current_prompt = ""
+        self._last_event = time.monotonic()
+        self._session_stale = False
+        self.error_banner.setVisible(False)
         self._render_session()
+        self._watchdog.start()
         self._emit_activity("thinking", "Build started")
         worker.start()
 
@@ -929,6 +974,7 @@ class BuildPage(QWidget):
     # -- events ------------------------------------------------------------
 
     def _on_event(self, kind: str, data: dict[str, Any]) -> None:
+        self._last_event = time.monotonic()
         if kind == "status":
             self.status_pill.setText(str(data.get("label") or data.get("status") or ""))
             self.status_pill.setStyleSheet(
@@ -1007,8 +1053,8 @@ class BuildPage(QWidget):
             self._load_session()
             self._render_session()
             message = str(data.get("message") or "The build failed.")
+            self._show_error(message)
             self._emit_activity("error", message[:160])
-            QMessageBox.warning(self, "Build error", message)
             return
         if kind == "done":
             self._load_session()
@@ -1019,10 +1065,42 @@ class BuildPage(QWidget):
             )
 
     def _on_worker_failed(self, message: str) -> None:
-        self._emit_activity("error", message[:160])
+        """Persist a terminal state, then show the failure without a modal trap."""
+
+        detail = message or "The build worker failed."
+        try:
+            self._engine().fail_session(str(self.conversation_id or ""), detail)
+        except Exception:
+            pass
+        self._emit_activity("error", detail[:160])
         self._load_session()
         self._render_session()
-        QMessageBox.warning(self, "Build failed", message or "The build worker failed.")
+        self._show_error(detail)
+        toast_message(self, detail)
+
+    def _show_error(self, message: str) -> None:
+        self.error_label.setText(str(message or ""))
+        self.error_banner.setVisible(bool(str(message or "").strip()))
+
+    def _check_watchdog(self) -> None:
+        """Detect a dead or silent worker and settle the session."""
+
+        worker = self._worker
+        if worker is None:
+            self._watchdog.stop()
+            return
+        if not worker.isRunning():
+            self._on_worker_finished()
+            return
+        limit = max(60, self.ctx.setting_int("build_watchdog_seconds", 1800))
+        if time.monotonic() - self._last_event > limit:
+            worker.stop()
+            detail = (
+                f"The build produced no events for {limit // 60} minutes and was stopped. "
+                "Progress is preserved; resume from the last verified checkpoint."
+            )
+            self._on_worker_failed(detail)
+            worker.wait(5000)
 
     def _on_worker_completed(self, status: str) -> None:
         if status:
@@ -1032,9 +1110,22 @@ class BuildPage(QWidget):
         worker = self._worker
         self._worker = None
         self._pending_pause = False
+        self._watchdog.stop()
         if worker is not None:
             worker.deleteLater()
         self._load_session()
+        if self._session is not None and is_stale(self._session, threshold=0):
+            # A worker that ended without a final status must not leave the page
+            # showing an endless running build.
+            try:
+                self._engine().fail_session(
+                    str(self.conversation_id or ""),
+                    "The build worker stopped before reporting a final status. "
+                    "Resume from the last verified checkpoint.",
+                )
+            except Exception:
+                pass
+            self._load_session()
         self._render_session()
         self._set_header()
         self.conversations_changed.emit()
@@ -1290,6 +1381,7 @@ class BuildPage(QWidget):
         self.configure_requested.emit()
 
     def shutdown(self) -> None:
+        self._watchdog.stop()
         if self._worker is not None:
             self._worker.stop()
             self._worker.wait(8000)

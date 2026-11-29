@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, Property
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
     QFrame,
+    QHBoxLayout,
     QLabel,
     QMessageBox,
     QPushButton,
     QSizePolicy,
     QToolTip,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -38,6 +40,109 @@ def faint(text: str = "") -> QLabel:
 
 def section(text: str) -> QLabel:
     return label(text, "section")
+
+
+def caption(text: str = "", wrap: bool = False) -> QLabel:
+    return label(text, "caption", wrap)
+
+
+def mono_font(size: int = 9) -> QFont:
+    """One monospace font for terminal output, logs and code labels."""
+
+    font = QFont()
+    font.setFamilies(["JetBrains Mono", "Cascadia Code", "Cascadia Mono", "Consolas"])
+    font.setStyleHint(QFont.StyleHint.Monospace)
+    font.setPointSize(size)
+    return font
+
+
+def status_chip(text: str, color: str | None = None) -> QLabel:
+    """A small coloured status label used by process and terminal headers."""
+
+    widget = QLabel(text)
+    widget.setObjectName("StatusChip")
+    tone = color or theme.MUTED
+    widget.setStyleSheet(
+        "QLabel#StatusChip {"
+        f" color: {tone};"
+        f" border: 1px solid {theme.mix(theme.BORDER, tone, 0.4)};"
+        f" background-color: {theme.with_alpha(tone, 24)};"
+        " border-radius: 8px; padding: 2px 8px; font-size: 8pt; font-weight: 600;"
+        "}"
+    )
+    return widget
+
+
+def page_header(title: str, subtitle: str = "") -> tuple[QWidget, QLabel, QLabel]:
+    """Shared page heading: title, subtitle and the widget that hosts actions."""
+
+    host = QWidget()
+    host.setObjectName("PageHeader")
+    row = QHBoxLayout(host)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(12)
+    column = QVBoxLayout()
+    column.setSpacing(2)
+    title_label = label(title, "page-title")
+    subtitle_label = muted(subtitle, wrap=False)
+    column.addWidget(title_label)
+    if subtitle:
+        column.addWidget(subtitle_label)
+    row.addLayout(column, 1)
+    actions = QWidget()
+    action_row = QHBoxLayout(actions)
+    action_row.setContentsMargins(0, 0, 0, 0)
+    action_row.setSpacing(6)
+    row.addWidget(actions, 0)
+    return host, title_label, subtitle_label
+
+
+def empty_state(title: str, detail: str = "", icon_name: str = "") -> QFrame:
+    """A quiet, reusable empty-state card."""
+
+    frame = QFrame()
+    frame.setObjectName("EmptyState")
+    frame_layout = QVBoxLayout(frame)
+    frame_layout.setContentsMargins(22, 20, 22, 20)
+    frame_layout.setSpacing(6)
+    head = QHBoxLayout()
+    head.setSpacing(8)
+    if icon_name:
+        mark = QLabel()
+        mark.setPixmap(icon(icon_name, theme.FAINT, 16).pixmap(16, 16))
+        head.addWidget(mark)
+    heading = QLabel(title)
+    heading.setObjectName("EmptyStateTitle")
+    head.addWidget(heading)
+    head.addStretch(1)
+    frame_layout.addLayout(head)
+    if detail:
+        frame_layout.addWidget(muted(detail, wrap=True))
+    return frame
+
+
+def chip_button(text: str, icon_name: str = "") -> QPushButton:
+    """Compact outlined control for headers and process footers."""
+
+    button = PressFeedbackButton(text)
+    button.setProperty("variant", "chip")
+    button.setCursor(Qt.CursorShape.PointingHandCursor)
+    if icon_name:
+        button.setIcon(icon(icon_name, theme.MUTED, 14))
+        button.setIconSize(QSize(14, 14))
+    return button
+
+
+def process_button(text: str, icon_name: str = "") -> QPushButton:
+    """Small in-block control (pause, retry, details) for process panels."""
+
+    button = PressFeedbackButton(text)
+    button.setProperty("variant", "process")
+    button.setCursor(Qt.CursorShape.PointingHandCursor)
+    if icon_name:
+        button.setIcon(icon(icon_name, theme.MUTED, 13))
+        button.setIconSize(QSize(13, 13))
+    return button
 
 
 def badge(text: str) -> QLabel:
@@ -224,6 +329,12 @@ def soft_divider() -> QFrame:
     line.setObjectName("SoftDivider")
     line.setFixedHeight(1)
     return line
+
+
+def status_dot(color: str, size: int = 8) -> QLabel:
+    """Static status dot; callers recolour it through ``setStyleSheet``."""
+
+    return dot(color, size)
 
 
 def dot(color: str, size: int = 8) -> QLabel:

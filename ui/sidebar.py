@@ -135,10 +135,11 @@ class Sidebar(QWidget):
         self.collapse_button.setVisible(False)
 
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Search chats")
+        self.search.setObjectName("SettingsSearch")
+        self.search.setPlaceholderText("Search chats…")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._filter)
-        self.search.setVisible(False)
+        self.search.setFixedHeight(30)
         root.addWidget(self.search)
 
         # -- primary actions ----------------------------------------------
@@ -285,6 +286,20 @@ class Sidebar(QWidget):
         # -- footer --------------------------------------------------------
         root.addWidget(self._footer_divider())
 
+        self.terminal_button = nav_button("Terminal", "terminal")
+        self.terminal_button.setObjectName("SidebarTerminalButton")
+        self.terminal_button.setCheckable(True)
+        self.terminal_button.setToolTip("Open the integrated terminal (Ctrl+4)")
+        self.terminal_button.clicked.connect(lambda: self.nav_requested.emit("terminal"))
+        root.addWidget(self.terminal_button)
+
+        self.models_button = nav_button("Models & API", "layers")
+        self.models_button.setObjectName("SidebarModelsButton")
+        self.models_button.setCheckable(False)
+        self.models_button.setToolTip("Providers, API keys and model discovery")
+        self.models_button.clicked.connect(self.providers_requested)
+        root.addWidget(self.models_button)
+
         self.settings_button = nav_button("Settings", "settings")
         self.settings_button.setCheckable(False)
         self.settings_button.clicked.connect(self.settings_requested)
@@ -357,6 +372,11 @@ class Sidebar(QWidget):
             button.setChecked(name == key)
             selected_icon(button, name == key)
         self._group.setExclusive(True)
+        if hasattr(self, "terminal_button"):
+            self.terminal_button.setChecked(key == "terminal")
+            self.terminal_button.setIcon(
+                icon("terminal", theme.TEXT if key == "terminal" else theme.MUTED, 18)
+            )
 
     def set_busy_nav(self, key: str | None) -> None:
         if key is None:
@@ -442,6 +462,10 @@ class Sidebar(QWidget):
             button.setToolTip(text)
         self.settings_button.setText("" if collapsed else "Settings")
         self.settings_button.setToolTip("Settings")
+        self.terminal_button.setText("" if collapsed else "Terminal")
+        self.terminal_button.setToolTip("Open the integrated terminal (Ctrl+4)")
+        self.models_button.setText("" if collapsed else "Models & API")
+        self.models_button.setToolTip("Providers, API keys and model discovery")
         self.pc_info_button.setText("" if collapsed else "PC Information")
         self.pc_info_button.setToolTip("Local machine and application diagnostics")
 
@@ -449,6 +473,8 @@ class Sidebar(QWidget):
             self.new_chat_button,
             self.new_build_button,
             self.new_project_button,
+            self.terminal_button,
+            self.models_button,
             self.settings_button,
             self.pc_info_button,
             *self._nav_buttons.values(),
@@ -707,6 +733,8 @@ class Sidebar(QWidget):
             icon("panel-left", theme.MUTED, 16 if self._collapsed else 18)
         )
         self.settings_button.setIcon(icon("settings", theme.MUTED, 18))
+        self.terminal_button.setIcon(icon("terminal", theme.MUTED, 18))
+        self.models_button.setIcon(icon("layers", theme.MUTED, 18))
         self.pc_info_button.setIcon(icon("device", theme.MUTED, 18))
         self.new_build_button.setIcon(icon("bot", theme.MUTED, 18))
         self.new_project_button.setIcon(icon("folder-plus", theme.MUTED, 18))

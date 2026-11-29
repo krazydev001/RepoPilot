@@ -31,6 +31,7 @@ from .project_panel import ProjectPanel
 from .settings_window import SettingsWindow
 from .sidebar import Sidebar
 from .system_info import format_system_info, gather_system_info
+from .terminal_page import TerminalPage
 from .widgets import confirm, toast_message
 
 
@@ -105,12 +106,14 @@ class MainWindow(QMainWindow):
 
         self.chat_page = ChatPage(ctx)
         self.build_page = BuildPage(ctx)
+        self.terminal_page = TerminalPage(ctx)
         self.projects_page = ProjectPanel(ctx)
         self.project_details = ProjectDetailsPage(ctx)
 
         for page in (
             self.chat_page,
             self.build_page,
+            self.terminal_page,
             self.projects_page,
             self.project_details,
         ):
@@ -118,6 +121,7 @@ class MainWindow(QMainWindow):
         self._pages = {
             "chat": self.chat_page,
             "build": self.build_page,
+            "terminal": self.terminal_page,
             "projects": self.projects_page,
             "project": self.project_details,
         }
@@ -186,6 +190,9 @@ class MainWindow(QMainWindow):
         self.chat_page.mode_changed.connect(self._mode_changed)
         self.chat_page.workspace_mode_changed.connect(self._workspace_mode_changed)
         self.chat_page.activity_changed.connect(self._activity_changed)
+        self.chat_page.build_session_opened.connect(self._open_build_session)
+
+        self.terminal_page.activity_changed.connect(self._activity_changed)
 
         self.build_page.conversations_changed.connect(self.refresh_conversations)
         self.build_page.open_page_requested.connect(self.show_page)
@@ -208,7 +215,10 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+N"), self, activated=self.new_chat)
         QShortcut(QKeySequence("Ctrl+B"), self, activated=self.new_build)
         QShortcut(QKeySequence("Ctrl+1"), self, activated=lambda: self.show_page("chat"))
-        QShortcut(QKeySequence("Ctrl+2"), self, activated=lambda: self.show_page("projects"))
+        QShortcut(QKeySequence("Ctrl+2"), self, activated=lambda: self.show_page("build"))
+        QShortcut(QKeySequence("Ctrl+3"), self, activated=lambda: self.show_page("projects"))
+        QShortcut(QKeySequence("Ctrl+4"), self, activated=lambda: self.show_page("terminal"))
+        QShortcut(QKeySequence("Ctrl+`"), self, activated=lambda: self.show_page("terminal"))
         QShortcut(QKeySequence("Ctrl+K"), self, activated=self.sidebar.search_button.click)
         QShortcut(QKeySequence("Ctrl+,"), self, activated=lambda: self.open_settings("general"))
 
@@ -260,6 +270,10 @@ class MainWindow(QMainWindow):
         elif key == "build":
             self.build_page.refresh_projects()
             self._sync_project_status()
+        elif key == "terminal":
+            self.terminal_page.refresh_projects()
+            self.terminal_page.focus_input()
+            self._sync_project_status()
 
     def _rail_nav(self, key: str) -> None:
         if key in WORKSPACE_MODES:
@@ -282,6 +296,17 @@ class MainWindow(QMainWindow):
 
     def _toggle_sidebar(self) -> None:
         self.sidebar.toggle_collapsed()
+
+    def _open_build_session(self, conversation_id: str) -> None:
+        """Open the Build workspace on the session a chat process block points at."""
+
+        if not conversation_id:
+            self.show_page("build")
+            return
+        self._set_workspace_mode(BUILD_MODE)
+        self.build_page.open_conversation(conversation_id)
+        self.sidebar.set_active_conversation(conversation_id)
+        self._sync_project_status()
 
     def open_project(self, project_id: str) -> None:
         project = self.ctx.db.get_project(project_id)
@@ -545,6 +570,7 @@ class MainWindow(QMainWindow):
     def _refresh_project_views(self) -> None:
         self.chat_page.refresh_projects()
         self.build_page.refresh_projects()
+        self.terminal_page.refresh_projects()
         self.project_details.refresh_if_current()
         self.refresh_conversations()
         self._sync_project_status()
@@ -560,7 +586,13 @@ class MainWindow(QMainWindow):
     # -- providers, models and modes --------------------------------------
 
     def _providers_changed(self) -> None:
+        # Provider edits can change keys, defaults and enabled state, so drop the
+        # shared model cache before any selector rebuilds its list.
+        from .models import invalidate_models
+
+        invalidate_models(self.ctx)
         self.chat_page.refresh_models()
+        self.build_page._refresh_summary()
         self._update_providers()
 
     def _settings_changed(self) -> None:
@@ -634,6 +666,7 @@ class MainWindow(QMainWindow):
             if self.chat_page._worker:
                 self.chat_page.shutdown()
             self.build_page.shutdown()
+            self.terminal_page.shutdown()
             self.projects_page.shutdown()
             self.project_details.shutdown()
             if self.settings_window is not None:

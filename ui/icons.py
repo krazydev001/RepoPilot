@@ -47,6 +47,16 @@ _ICONS: dict[str, str] = {
     "check": "<path d='M20 6L9 17l-5-5'/>",
     "x": "<path d='M18 6L6 18M6 6l12 12'/>",
     "device": "<rect x='3' y='4' width='18' height='12' rx='2'/><path d='M8 20h8M12 16v4'/>",
+    "play": "<path d='M8 5.5l10 6.5-10 6.5z'/>",
+    "pause": "<path d='M9 5v14M15 5v14'/>",
+    "chevron-up": "<path d='M18 15l-6-6-6 6'/>",
+    "clock": "<circle cx='12' cy='12' r='9'/><path d='M12 7v5l3.5 2'/>",
+    "alert-triangle": "<path d='M10.3 4.3l-8 14A2 2 0 004 21h16a2 2 0 001.7-2.7l-8-14a2 2 0 00-3.4 0z'/><path d='M12 9v5M12 17h.01'/>",
+    "circle-check": "<circle cx='12' cy='12' r='9'/><path d='M8.5 12.5l2.5 2.5 4.5-5'/>",
+    "arrow-down": "<path d='M12 5v14M6 13l6 6 6-6'/>",
+    "history": "<path d='M3 12a9 9 0 109-9 9 9 0 00-7.5 4M3 4v5h5'/><path d='M12 8v4l3 2'/>",
+    "workflow": "<rect x='3' y='3' width='7' height='7' rx='1.5'/><rect x='14' y='14' width='7' height='7' rx='1.5'/><path d='M10 6.5h4A3.5 3.5 0 0117.5 10v4'/>",
+    "folder-open": "<path d='M4 7a2 2 0 012-2h3.5l2 2H18a2 2 0 012 2v1H4z'/><path d='M4.6 19h13.9a2 2 0 001.9-1.4l1.4-4.1a1 1 0 00-1-1.3H6.2a2 2 0 00-1.9 1.4L3 18.4A1 1 0 004 19z'/>",
 }
 
 _CACHE: dict[tuple[str, str, int], QIcon] = {}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from PySide6.QtCore import QTimer, Qt, Signal
@@ -9,6 +10,7 @@ from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QInputDialog,
     QMenu,
@@ -19,23 +21,26 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from repopilot.build import available_agents
+from repopilot.build_engine import BuildEngineError
+from repopilot.providers.registry import key_is_optional
 from repopilot.defaults import (
     DEFAULT_MODE,
-    MODE_DESCRIPTIONS,
     MODE_LABELS,
     MODES,
 )
-from repopilot.providers.registry import key_is_optional
 
-from . import effects, motion, theme
+from . import build_status, effects, motion, theme
 from .attachments import AttachmentError, read_attachment
+from .build_process import BuildProcessBlock
+from .build_worker import BuildWorker
 from .chat_view import ChatView, MessageWidget
 from .chat_worker import ChatWorker
 from .composer import Composer
 from .context import AppContext
 from .icons import icon
-from .models import cached_models, discover_models
-from .widgets import muted, toast_message
+from .models import discover_models, provider_status, provider_model_choices
+from .widgets import icon_button, muted, toast_message
 from .workers import AsyncTask
 from .workspace_switch import WorkspaceSwitch
 
@@ -65,6 +70,7 @@ class ChatPage(QWidget):
     mode_changed = Signal(str)
     workspace_mode_changed = Signal(str)
     activity_changed = Signal(str, str)
+    build_session_opened = Signal(str)
 
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -85,33 +91,42 @@ class ChatPage(QWidget):
         self._render_timer.setSingleShot(True)
         self._render_timer.timeout.connect(self._flush_stream)
         self._model_task: AsyncTask | None = None
+        self._build_worker: BuildWorker | None = None
+        self._build_block: BuildProcessBlock | None = None
+        self._build_session: dict[str, Any] | None = None
+        self._build_last_event = 0.0
+        self._build_watchdog = QTimer(self)
+        self._build_watchdog.setInterval(5000)
+        self._build_watchdog.timeout.connect(self._check_build_watchdog)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        header = QWidget()
+        header = QFrame()
         header.setObjectName("ChatHeader")
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(24, 14, 20, 12)
+        header_layout.setContentsMargins(20, 12, 16, 10)
         header_layout.setSpacing(8)
 
         title_column = QVBoxLayout()
-        title_column.setSpacing(2)
+        title_column.setSpacing(1)
         self.title_label = QPushButton("New Chat")
         self.title_label.setFlat(True)
-        self.title_label.setCursor(Qt.CursorShape.ArrowCursor)
+        self.title_label.setCursor(Qt.CursorShape.PointingHandCursor)
         self.title_label.setStyleSheet(
             "QPushButton { background: transparent; border: none; padding: 0;"
-            f" text-align: left; font-size: 13pt; font-weight: 600; color: {theme.TEXT}; }}"
+            f" text-align: left; font-size: 12pt; font-weight: 600; color: {theme.TEXT}; }}"
+            f"QPushButton:hover {{ color: {theme.accent()}; }}"
         )
-        self.title_label.setEnabled(True)
         self.title_label.setMinimumWidth(0)
         self.title_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.title_label.setToolTip("Rename or delete this conversation")
         self.title_label.clicked.connect(self._open_conversation_menu)
         title_column.addWidget(self.title_label)
-        self.meta_label = muted("Review proposed changes", wrap=False)
-        self.meta_label.setStyleSheet(f"font-size: 9pt; color: {theme.MUTED};")
+        self.meta_label = muted("Manual · Review proposed changes", wrap=False)
+        self.meta_label.setStyleSheet(f"font-size: 8.5pt; color: {theme.FAINT};")
+        self.meta_label.setMinimumWidth(0)
         title_column.addWidget(self.meta_label)
         header_layout.addLayout(title_column, 1)
 
@@ -120,36 +135,30 @@ class ChatPage(QWidget):
         header_layout.addWidget(self.workspace_switch)
 
         self.project_button = QPushButton("No project")
-        self.project_button.setProperty("variant", "ghost")
-        self.project_button.setStyleSheet(
-            "QPushButton { background: transparent; border: none; padding: 6px 8px;"
-            f" color: {theme.MUTED}; font-size: 9pt; }}"
-            f"QPushButton:hover {{ color: {theme.TEXT}; }}"
-        )
-        self.project_button.setIcon(icon("folder", theme.MUTED, 15))
+        self.project_button.setProperty("variant", "chip")
+        self.project_button.setIcon(icon("folder", theme.MUTED, 14))
         self.project_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.project_button.setMaximumWidth(180)
+        self.project_button.setMaximumWidth(190)
         self.project_button.setMinimumWidth(0)
         self.project_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.project_button.setToolTip("Project context")
+        self.project_button.setToolTip("Project context for this conversation")
         self.project_button.clicked.connect(self._open_project_menu)
         header_layout.addWidget(self.project_button)
 
         self.model_button = QPushButton("No provider")
-        self.model_button.setProperty("variant", "ghost")
-        self.model_button.setStyleSheet(
-            "QPushButton { background: transparent; border: none; padding: 6px 8px;"
-            f" color: {theme.accent()}; font-size: 9pt; }}"
-            f"QPushButton:hover {{ color: {theme.TEXT}; }}"
-        )
-        self.model_button.setIcon(icon("layers", theme.accent(), 15))
+        self.model_button.setProperty("variant", "chip")
+        self.model_button.setIcon(icon("layers", theme.accent(), 14))
         self.model_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.model_button.setMaximumWidth(240)
+        self.model_button.setMaximumWidth(250)
         self.model_button.setMinimumWidth(0)
         self.model_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.model_button.setToolTip("Active provider and model")
         self.model_button.clicked.connect(self._open_model_menu)
         header_layout.addWidget(self.model_button)
+
+        self.new_chat_button = icon_button("plus", "New chat (Ctrl+N)", size=16, button_size=30)
+        self.new_chat_button.clicked.connect(self.new_chat)
+        header_layout.addWidget(self.new_chat_button)
 
         layout.addWidget(header)
 
@@ -180,6 +189,7 @@ class ChatPage(QWidget):
         self.composer.mode_changed.connect(self._mode_from_composer)
         self.composer.refresh_models_requested.connect(self.refresh_models_async)
         self.composer.model_requested.connect(self._open_model_menu)
+        self.composer.intent_changed.connect(self._intent_changed)
         holder_layout.addWidget(self.composer)
         holder_layout.setAlignment(self.composer, Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(composer_holder, 0)
@@ -221,42 +231,26 @@ class ChatPage(QWidget):
 
         self.title_label.setStyleSheet(
             "QPushButton { background: transparent; border: none; padding: 0;"
-            f" text-align: left; font-size: 13pt; font-weight: 600; color: {theme.TEXT}; }}"
+            f" text-align: left; font-size: 12pt; font-weight: 600; color: {theme.TEXT}; }}"
+            f"QPushButton:hover {{ color: {theme.accent()}; }}"
         )
-        self.meta_label.setStyleSheet(f"font-size: 9pt; color: {theme.MUTED};")
-        self.project_button.setStyleSheet(
-            "QPushButton { background: transparent; border: none; padding: 6px 8px;"
-            f" color: {theme.MUTED}; font-size: 9pt; }}"
-            f"QPushButton:hover {{ color: {theme.TEXT}; }}"
-        )
-        self.project_button.setIcon(icon("folder", theme.MUTED, 15))
-        self.model_button.setStyleSheet(
-            "QPushButton { background: transparent; border: none; padding: 6px 8px;"
-            f" color: {theme.accent()}; font-size: 9pt; }}"
-            f"QPushButton:hover {{ color: {theme.TEXT}; }}"
-        )
-        self.model_button.setIcon(icon("layers", theme.accent(), 15))
+        self.meta_label.setStyleSheet(f"font-size: 8.5pt; color: {theme.FAINT};")
+        self.project_button.setIcon(icon("folder", theme.MUTED, 14))
+        self.model_button.setIcon(icon("layers", theme.accent(), 14))
+        self.new_chat_button.setIcon(icon("plus", theme.MUTED, 16))
         composer = getattr(self, "composer", None)
         if composer is not None:
             composer.refresh_theme()
         self.workspace_switch.refresh_theme()
         self.transcript.refresh_theme()
+        if self._build_block is not None:
+            self._build_block.refresh_theme()
         self.update()
 
     # -- data loading ----------------------------------------------------
 
     def _models_for(self, provider_id: str, override: str = "") -> list[str]:
-        provider = self.ctx.db.get_provider(provider_id) if provider_id else None
-        models: list[str] = []
-        values = [
-            *[str(item.get("id")) for item in cached_models(self.ctx, provider_id) if item.get("id")],
-            str((provider.get("config") or {}).get("default_model") or "") if provider else "",
-            str(override or ""),
-        ]
-        for value in values:
-            if value and value not in models:
-                models.append(value)
-        return models
+        return provider_model_choices(self.ctx, provider_id, override)
 
     def _current_model_choice(self, provider_id: str) -> str:
         current = self.composer.current_model()
@@ -336,16 +330,7 @@ class ChatPage(QWidget):
             )
 
     def _provider_status(self, provider: dict[str, Any] | None) -> str:
-        if not provider:
-            return "no provider"
-        if not provider.get("enabled"):
-            return "disconnected"
-        try:
-            if provider.get("config", {}).get("key_optional") or key_is_optional(provider):
-                return "connected"
-            return "connected" if self.ctx.secrets.has_key(str(provider["id"])) else "key required"
-        except Exception:
-            return "key status unknown"
+        return provider_status(self.ctx, provider)
 
     def _set_header(self) -> None:
         conversation = (
@@ -353,23 +338,42 @@ class ChatPage(QWidget):
         )
         self.title_label.setText(_clamp(str((conversation or {}).get("title") or "New Chat"), 60))
         mode = self.ctx.task_mode()
-        self.meta_label.setText(
-            f"{MODE_LABELS.get(mode, MODE_LABELS[DEFAULT_MODE])} · {MODE_SHORT.get(mode, MODE_SHORT[DEFAULT_MODE])}"
+        parts = [f"{MODE_LABELS.get(mode, MODE_LABELS[DEFAULT_MODE])} · {MODE_SHORT.get(mode, MODE_SHORT[DEFAULT_MODE])}"]
+        project = self.ctx.db.get_project(self.project_id) if self.project_id else None
+        if project:
+            parts.append(str(project.get("name") or "Project"))
+        if self._build_session:
+            parts.append(
+                "Build " + build_status.status_label(str(self._build_session.get("status") or "")).lower()
+            )
+        elif self.composer.build_intent:
+            parts.append("Build intent")
+        self.meta_label.setText(_clamp(" · ".join(parts), 96))
+        self.meta_label.setToolTip(
+            f"Mode: {MODE_LABELS.get(mode, mode)}\n"
+            + (f"Project: {project.get('name')}\n" if project else "Project: none\n")
+            + (f"Build: {build_status.status_label(str(self._build_session.get('status') or ''))}" if self._build_session else "Build: none in this chat")
         )
         provider_id = self.composer.current_provider_id()
         provider = self.ctx.db.get_provider(provider_id) if provider_id else None
         model = self.composer.current_model()
         if not provider:
             self.model_button.setText("No provider")
-            self.model_button.setToolTip("Connect a provider in Settings → AI Providers")
+            self.model_button.setIcon(icon("layers", theme.WARNING, 14))
+            self.model_button.setToolTip(
+                "No provider is enabled.\nClick to manage providers in Settings → AI Providers."
+            )
             self.composer.set_model_label("No provider")
             return
         status = self._provider_status(provider)
-        self.composer.set_model_label(f"{provider['name']} · {model or 'no model'}")
-        self.model_button.setText(_clamp(f"{provider['name']} · {model or 'no model'}", 42))
+        color = theme.SUCCESS if status == "connected" else theme.WARNING if status == "key required" else theme.FAINT
+        label = f"{provider['name']} · {model or 'no model'}"
+        self.composer.set_model_label(label)
+        self.model_button.setText(_clamp(label, 42))
+        self.model_button.setIcon(icon("layers", color, 14))
         self.model_button.setToolTip(
             f"Provider: {provider['name']}\nModel: {model or 'none'}\nStatus: {status}\n"
-            f"Mode: {MODE_LABELS.get(mode, mode)}"
+            f"Mode: {MODE_LABELS.get(mode, mode)}\nClick to switch provider or model."
         )
 
     # -- header menus ----------------------------------------------------
@@ -389,6 +393,8 @@ class ChatPage(QWidget):
     def _open_model_menu(self) -> None:
         menu = QMenu(self)
         current_provider = self.composer.current_provider_id()
+        heading = menu.addAction("PROVIDER")
+        heading.setEnabled(False)
         for provider in self.ctx.enabled_providers():
             status = self._provider_status(provider)
             action = menu.addAction(
@@ -405,6 +411,11 @@ class ChatPage(QWidget):
         menu.addSeparator()
 
         models_menu = menu.addMenu("Model")
+        model_heading = models_menu.addAction(
+            f"Current: {self.composer.current_model() or 'none'}"
+        )
+        model_heading.setEnabled(False)
+        models_menu.addSeparator()
         for model in self._models_for(current_provider)[:30]:
             action = models_menu.addAction(model)
             action.setCheckable(True)
@@ -575,10 +586,15 @@ class ChatPage(QWidget):
     def new_chat(self) -> None:
         if self._worker:
             return
+        if self._build_worker:
+            toast_message(self, "Stop the running build before starting a new chat.")
+            return
+        self._build_block = None
+        self._build_session = None
         self.conversation_id = None
         self.transcript.clear()
         self.transcript.show_transcript([])
-        self.title_label.setText("New chat")
+        self.title_label.setText("New Chat")
         active_provider, model = self.ctx.active_model()
         self.refresh_models(
             str(active_provider["id"]) if active_provider else "", model
@@ -592,11 +608,15 @@ class ChatPage(QWidget):
         if self._worker:
             toast_message(self, "Stop the current response before switching chats.")
             return
+        if self._build_worker:
+            toast_message(self, "Stop the running build before switching chats.")
+            return
         conversation = self.ctx.db.get_conversation(conversation_id)
         if not conversation:
             toast_message(self, "That conversation no longer exists.")
             return
         self.conversation_id = conversation_id
+        self._build_block = None
         messages = self.ctx.db.list_messages(conversation_id)
         self.transcript.show_transcript(messages)
         self.title_label.setText(_clamp(str(conversation.get("title") or "New chat"), 60))
@@ -615,6 +635,8 @@ class ChatPage(QWidget):
         self._set_header()
         self.composer.clear_attachments()
         self.composer.set_streaming(False)
+        self.composer.set_locked(False)
+        self._render_stored_build()
         self._emit_activity("ready", "Conversation opened")
 
     # -- sending ---------------------------------------------------------
@@ -623,7 +645,10 @@ class ChatPage(QWidget):
         return self.composer.current_provider_id(), self.composer.current_model().strip()
 
     def send(self, text: str) -> None:
-        if self._worker:
+        if self._worker or self._build_worker:
+            return
+        if self.composer.build_intent:
+            self.start_build_task(text)
             return
         provider_id, model = self._current_pair()
         provider = self.ctx.db.get_provider(provider_id) if provider_id else None
@@ -838,6 +863,339 @@ class ChatPage(QWidget):
     def refresh_title(self) -> None:
         self._refresh_title()
 
+    # -- chat / build intent ----------------------------------------------
+
+    def _intent_changed(self, intent: str) -> None:
+        self._set_header()
+        if intent == "build":
+            if not self.project_id:
+                toast_message(self, "Choose a project before starting a build.")
+            elif not self._coding_agent():
+                toast_message(
+                    self, "No coding agent detected. Configure one in the Build workspace."
+                )
+            else:
+                self._emit_activity("ready", "Build intent · the next message starts a build")
+        else:
+            self._emit_activity("ready", "Chat intent")
+
+    def _coding_agent(self) -> str:
+        """The saved agent for this conversation, or the first detected one."""
+
+        config = self.ctx.build.get(self.conversation_id) if self.conversation_id else None
+        saved = str((config or {}).get("coding_agent") or "")
+        if saved:
+            return saved
+        detected = [agent for agent in available_agents() if agent.get("detected")]
+        return str(detected[0]["id"]) if detected else ""
+
+    def _build_config_for_chat(self, provider_id: str, model: str) -> dict[str, Any]:
+        """Reuse this conversation's build settings, otherwise seed them."""
+
+        existing = (
+            self.ctx.build.get(self.conversation_id) if self.conversation_id else None
+        ) or {}
+        config = {
+            "planner_provider_id": provider_id,
+            "planner_model": model,
+            "coding_agent": str(existing.get("coding_agent") or self._coding_agent()),
+            "project_id": self.project_id,
+            "generate_reports": bool(existing.get("generate_reports")),
+            "report_frequency": str(existing.get("report_frequency") or ""),
+            "customize_phases": bool(existing.get("customize_phases")),
+            "phase_count": int(existing.get("phase_count") or 0),
+        }
+        return config
+
+    def start_build_task(self, text: str) -> None:
+        """Start a real build in this chat and stream it as a process block."""
+
+        if self._build_worker or self._worker:
+            return
+        task = str(text or "").strip()
+        if not task:
+            toast_message(self, "Describe the build task first.")
+            return
+        provider_id, model = self._current_pair()
+        provider = self.ctx.db.get_provider(provider_id) if provider_id else None
+        if not provider:
+            QMessageBox.warning(
+                self,
+                "No provider connected",
+                "Connect an AI provider in Settings → AI Providers before starting a build.",
+            )
+            self._emit_activity("error", "No provider connected")
+            return
+        if not model:
+            QMessageBox.warning(
+                self,
+                "No model selected",
+                "Choose a model in the composer before starting a build.",
+            )
+            return
+        project = self.ctx.db.get_project(self.project_id) if self.project_id else None
+        if not project:
+            QMessageBox.warning(
+                self,
+                "Project required for a build",
+                "Builds change real files, so they need an attached project. Attach a folder, "
+                "then start the build again.",
+            )
+            self.open_page_requested.emit("projects")
+            return
+        agent_id = self._coding_agent()
+        if not agent_id:
+            QMessageBox.information(
+                self,
+                "Coding agent required",
+                "Builds run through a coding agent. Open the Build workspace, configure an "
+                "agent, then return to this chat.",
+            )
+            self.open_page_requested.emit("build")
+            return
+
+        if not self.conversation_id:
+            conversation = self.ctx.db.create_conversation(
+                _clamp(task, 48),
+                provider_id=provider_id,
+                project_id=self.project_id or None,
+                mode=self.ctx.task_mode(),
+            )
+            self.conversation_id = str(conversation["id"])
+            self.ctx.db.update_conversation(
+                self.conversation_id, {"model_override": model}
+            )
+            self.conversations_changed.emit()
+        try:
+            self.ctx.build.save(
+                self.conversation_id, self._build_config_for_chat(provider_id, model)
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "Build cannot start", str(exc))
+            self._emit_activity("error", str(exc))
+            return
+
+        attachments = self.composer.attachments()
+        message = self.ctx.db.add_message(
+            self.conversation_id,
+            "user",
+            task,
+            meta={"kind": "build_task", "attachments": attachments},
+        )
+        self.transcript.add_message(message)
+        self.composer.consume_input()
+        self.composer.clear_attachments()
+        self._refresh_title()
+
+        engine = self.ctx.build_engine()
+        existing = self.ctx.db.get_build_session(self.conversation_id)
+        session = existing["state"] if existing else None
+        if session is None or build_status.is_final(session):
+            try:
+                session = engine.create_session(self.conversation_id)
+            except BuildEngineError as exc:
+                QMessageBox.warning(self, "Build cannot start", str(exc))
+                self._emit_activity("error", str(exc))
+                return
+        self._show_build_block(session)
+        self._start_build_worker(engine)
+
+    def _show_build_block(self, session: dict[str, Any] | None) -> BuildProcessBlock:
+        self._build_session = session
+        block = BuildProcessBlock(self.conversation_id or "", session)
+        block.pause_requested.connect(self._pause_build)
+        block.resume_requested.connect(self._resume_build)
+        block.stop_requested.connect(self._stop_build)
+        block.retry_requested.connect(self._retry_build_phase)
+        block.details_requested.connect(lambda: self.build_session_opened.emit(self.conversation_id or ""))
+        block.open_requested.connect(self._open_build_workspace)
+        block.set_running(False)
+        self.transcript.add_block(block)
+        self._build_block = block
+        self._set_header()
+        return block
+
+    def _open_build_workspace(self) -> None:
+        if self.conversation_id and self._build_session:
+            self.build_session_opened.emit(self.conversation_id)
+            return
+        self.open_page_requested.emit("build")
+
+    def _start_build_worker(self, engine=None) -> None:
+        if not self.conversation_id or self._build_worker is not None:
+            return
+        engine = engine or self.ctx.build_engine()
+        worker = BuildWorker(engine, self.conversation_id, self)
+        worker.event.connect(self._on_build_event)
+        worker.failed.connect(self._on_build_failed)
+        worker.completed.connect(self._on_build_completed)
+        worker.finished.connect(self._on_build_finished)
+        self._build_worker = worker
+        self._build_last_event = time.monotonic()
+        if self._build_block is not None:
+            self._build_block.set_running(True)
+            self._build_block.set_stale(False)
+        self.composer.set_locked(True)
+        self._build_watchdog.start()
+        self._emit_activity("thinking", "Build started")
+        worker.start()
+
+    def _load_build_session(self) -> dict[str, Any] | None:
+        row = self.ctx.db.get_build_session(self.conversation_id) if self.conversation_id else None
+        self._build_session = row["state"] if row else None
+        return self._build_session
+
+    def _on_build_event(self, kind: str, data: dict[str, Any]) -> None:
+        self._build_last_event = time.monotonic()
+        if self._build_block is not None:
+            self._build_block.apply_event(kind, data)
+        session = self._load_build_session()
+        if self._build_block is not None and session is not None:
+            self._build_block.set_session(session)
+            self._build_block.set_running(True)
+        if kind == "status":
+            status = str(data.get("status") or "")
+            state = "thinking" if status in {"planning", "running"} else build_status.tone(session)
+            self._emit_activity(state, str(data.get("detail") or build_status.status_label(status)))
+        elif kind == "phase":
+            self._emit_activity(
+                "files" if data.get("status") == "running" else "thinking",
+                f"Phase {data.get('index')}/{data.get('total')}: {data.get('name')} ({data.get('status')})",
+            )
+        elif kind == "verification" and data.get("final"):
+            self._emit_activity(
+                "success" if data.get("ok") else "error",
+                f"Final status: {build_status.status_label(str(data.get('status') or ''))}",
+            )
+        elif kind == "error":
+            self._emit_activity("error", str(data.get("message") or "Build error")[:160])
+        elif kind == "done":
+            self._emit_activity(
+                "stopped" if str(data.get("status")) in {"stopped", "paused"} else "success",
+                f"Build {build_status.status_label(str(data.get('status') or '')).lower()}",
+            )
+        self._set_header()
+
+    def _on_build_completed(self, status: str) -> None:
+        if status:
+            toast_message(self, f"Build {build_status.status_label(status).lower()}.")
+
+    def _on_build_failed(self, message: str) -> None:
+        """A crashed worker must leave a final, readable session state."""
+
+        detail = message or "The build worker stopped unexpectedly."
+        try:
+            self.ctx.build_engine().fail_session(
+                self.conversation_id or "", detail
+            )
+        except Exception:
+            pass
+        session = self._load_build_session()
+        if self._build_block is not None:
+            self._build_block.set_running(False)
+            self._build_block.set_stale(False)
+            if session is not None:
+                self._build_block.set_session(session)
+            self._build_block.push_line("error", detail)
+        self._emit_activity("error", detail[:160])
+        toast_message(self, detail)
+
+    def _on_build_finished(self) -> None:
+        worker = self._build_worker
+        self._build_worker = None
+        self._build_watchdog.stop()
+        if worker is not None:
+            worker.deleteLater()
+        session = self._load_build_session()
+        if session is not None and build_status.is_active(session):
+            # The worker ended without reporting a final status: settle the
+            # session so the block and the Build page can never keep spinning.
+            try:
+                self.ctx.build_engine().fail_session(
+                    self.conversation_id or "",
+                    "The build worker stopped before reporting a final status. "
+                    "Resume from the last verified checkpoint.",
+                )
+            except Exception:
+                pass
+            session = self._load_build_session()
+        if self._build_block is not None:
+            self._build_block.set_running(False)
+            if session is not None:
+                self._build_block.set_session(session)
+                self._build_block.set_stale(build_status.is_stale(session))
+        self.composer.set_locked(False)
+        self.composer.focus_input()
+        self._set_header()
+        self.conversations_changed.emit()
+        status = str((session or {}).get("status") or "")
+        if status in {"paused", "stopped"}:
+            self._emit_activity("stopped", "Build " + build_status.status_label(status).lower())
+        elif status:
+            self._emit_activity("ready", "Build " + build_status.status_label(status).lower())
+        else:
+            self._emit_activity("ready", "Ready")
+
+    def _check_build_watchdog(self) -> None:
+        """Never leave a build showing as running with no worker behind it."""
+
+        worker = self._build_worker
+        if worker is None:
+            self._build_watchdog.stop()
+            return
+        if not worker.isRunning():
+            self._on_build_finished()
+            return
+        limit = max(60, self.ctx.setting_int("build_watchdog_seconds", 1800))
+        if time.monotonic() - self._build_last_event > limit:
+            worker.stop()
+            message = (
+                f"The build produced no events for {limit // 60} minutes and was stopped. "
+                "Its progress is preserved; resume from the last verified checkpoint."
+            )
+            self._on_build_failed(message)
+            worker.wait(5000)
+
+    def _pause_build(self) -> None:
+        if self._build_worker is not None:
+            self._build_worker.pause()
+            if self._build_block is not None:
+                self._build_block.push_line("warn", "Pause requested · stops after the current safe step")
+            self._emit_activity("thinking", "Pausing after the current step")
+
+    def _resume_build(self) -> None:
+        if self._build_worker is not None or not self.conversation_id:
+            return
+        self._start_build_worker()
+
+    def _stop_build(self) -> None:
+        if self._build_worker is not None:
+            self._build_worker.stop()
+            if self._build_block is not None:
+                self._build_block.push_line("warn", "Stop requested")
+            self._emit_activity("stopped", "Stopping the build")
+
+    def _retry_build_phase(self) -> None:
+        if self._build_worker is not None or not self.conversation_id:
+            return
+        try:
+            self.ctx.build_engine().reset_phase(self.conversation_id)
+        except BuildEngineError as exc:
+            toast_message(self, str(exc))
+            return
+        self._start_build_worker()
+
+    def _render_stored_build(self) -> None:
+        """Reopen a conversation's build as a process block in the transcript."""
+
+        session = self._load_build_session()
+        if session is None:
+            return
+        block = self._show_build_block(session)
+        block.set_stale(build_status.is_stale(session))
+        block.set_running(False)
+        self._set_header()
+
     # -- stop / regenerate / retry / edit --------------------------------
 
     def stop(self) -> None:
@@ -850,7 +1208,7 @@ class ChatPage(QWidget):
         if not self.conversation_id:
             toast_message(self, "There is nothing to regenerate yet.")
             return
-        if self._worker:
+        if self._worker or self._build_worker:
             return
         messages = [
             message
@@ -973,20 +1331,39 @@ class ChatPage(QWidget):
 
     def _models_ready(self, models: list[dict[str, Any]], provider_id: str) -> None:
         self.composer.refresh_models_button.setEnabled(True)
-        current_model = self.composer.current_model()
-        ids = [str(item.get("id")) for item in models if item.get("id")]
-        self.composer.set_models(ids, current_model)
+        current_model = self.composer.current_model().strip()
+        # A custom model id is never dropped just because discovery returned a list.
+        choices = provider_model_choices(self.ctx, provider_id, current_model)
+        if not current_model:
+            provider = self.ctx.db.get_provider(provider_id)
+            current_model = str((provider or {}).get("config", {}).get("default_model") or "")
+            if not current_model and choices:
+                current_model = choices[0]
+        self.composer.set_models(choices, current_model)
+        if provider_id == self.composer.current_provider_id() and current_model:
+            self.ctx.set_active_model(provider_id, current_model)
+            if self.conversation_id:
+                self.ctx.db.update_conversation(
+                    self.conversation_id,
+                    {"provider_id": provider_id, "model_override": current_model},
+                )
+        self._set_header()
         toast_message(self, f"Discovered {len(models)} models for {provider_id}.")
         self._emit_activity("success", f"Discovered {len(models)} models")
 
     def _models_failed(self, message: str) -> None:
         self.composer.refresh_models_button.setEnabled(True)
-        QMessageBox.warning(self, "Model discovery failed", message)
+        toast_message(self, f"Model discovery failed: {message}")
         self._emit_activity("error", "Model discovery failed")
 
     # -- housekeeping ----------------------------------------------------
 
     def shutdown(self) -> None:
+        if self._build_worker:
+            self._build_watchdog.stop()
+            self._build_worker.stop()
+            self._build_worker.wait(8000)
+            self._build_worker = None
         if self._worker:
             self._worker.stop()
             self._worker.wait(4000)

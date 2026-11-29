@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 from repopilot.providers.registry import key_is_optional
 
 from .context import AppContext
-from .models import cached_models, discover_models
+from .models import discover_models, provider_model_choices, provider_status
 from .widgets import (
     ghost_button,
     label,
@@ -75,12 +75,21 @@ class ModelsPage(QWidget):
 
         self.list = QListWidget()
         self.list.setObjectName("ConversationList")
-        self.list.currentRowChanged.connect(self._update_default_button)
+        self.list.currentRowChanged.connect(self._select_default)
         layout.addWidget(self.list, 1)
 
         footer = QHBoxLayout()
+        footer.setSpacing(8)
         self.default_label = muted("", wrap=False)
         footer.addWidget(self.default_label, 1)
+        self.default_combo = QComboBox()
+        self.default_combo.setEditable(True)
+        self.default_combo.setMinimumWidth(240)
+        self.default_combo.setToolTip(
+            "The default model for this provider. Type any model id to use a custom model."
+        )
+        self.default_combo.currentTextChanged.connect(lambda _text: self._update_default_button())
+        footer.addWidget(self.default_combo)
         self.set_default_button = ghost_button("Set as provider default")
         self.set_default_button.setEnabled(False)
         self.set_default_button.clicked.connect(self.set_default)
@@ -97,7 +106,12 @@ class ModelsPage(QWidget):
         self.provider_combo.blockSignals(True)
         self.provider_combo.clear()
         for provider in providers:
-            suffix = "" if provider.get("enabled") else " (off)"
+            status = provider_status(self.ctx, provider)
+            suffix = {
+                "connected": " · connected",
+                "key required": " · no key",
+                "disconnected": " · off",
+            }.get(status, "")
             self.provider_combo.addItem(f"{provider['name']}{suffix}", provider["id"])
         index = self.provider_combo.findData(current)
         self.provider_combo.setCurrentIndex(max(0, index))
@@ -113,23 +127,37 @@ class ModelsPage(QWidget):
         self.list.clear()
         self.count_label.setText("")
         self.default_label.setText("")
+        self.default_combo.blockSignals(True)
+        self.default_combo.clear()
         if not provider:
             self.status_label.setText("No providers configured.")
             self.set_default_button.setEnabled(False)
+            self.default_combo.blockSignals(False)
             return
-        models = cached_models(self.ctx, str(provider["id"]))
-        for model in models:
-            item = QListWidgetItem(str(model.get("id")))
-            item.setToolTip(str(model.get("name") or model.get("id")))
-            self.list.addItem(item)
+        provider_id = str(provider["id"])
+        choices = provider_model_choices(self.ctx, provider_id)
         default = str((provider.get("config") or {}).get("default_model") or "")
-        self.count_label.setText(f"{len(models)} cached")
-        self.default_label.setText(f"Default model: {default}" if default else "No default model set")
+        for model_id in choices:
+            item = QListWidgetItem(model_id)
+            item.setToolTip("Provider default" if model_id == default else model_id)
+            self.list.addItem(item)
+        self.default_combo.addItems(choices)
+        self.default_combo.setCurrentText(default or (choices[0] if choices else ""))
+        self.default_combo.setEnabled(bool(provider.get("enabled")))
+        self.default_combo.blockSignals(False)
+        status = provider_status(self.ctx, provider)
+        self.count_label.setText(f"{len(choices)} model{'s' if len(choices) != 1 else ''}")
+        self.default_label.setText(
+            f"Default model: {default}" if default else "No default model set"
+        )
         self.status_label.setText(
             f"{provider['name']} · {provider.get('base_url') or 'local endpoint'}"
-            + ("" if provider.get("enabled") else " · provider disabled")
+            + {
+                "connected": " · connected",
+                "key required": " · API key required",
+                "disconnected": " · provider disabled",
+            }.get(status, "")
         )
-        self.set_default_button.setEnabled(bool(models))
         self._select_current(default)
         self._update_default_button()
 
@@ -141,10 +169,18 @@ class ModelsPage(QWidget):
         if self.list.count():
             self.list.setCurrentRow(0)
 
+    def _select_default(self, _row: int) -> None:
+        """Keep the editable default in sync with the selected row."""
+
+        item = self.list.currentItem()
+        if item is not None:
+            self.default_combo.setText(item.text())
+        self._update_default_button()
+
     def _update_default_button(self, _row: int = -1) -> None:
         self.set_default_button.setEnabled(
             self._task is None
-            and self.list.currentItem() is not None
+            and bool(self.default_combo.currentText().strip())
             and self.provider_combo.currentData() is not None
         )
 
@@ -201,15 +237,18 @@ class ModelsPage(QWidget):
 
     def set_default(self) -> None:
         provider = self._provider()
-        item = self.list.currentItem()
-        if not provider or not item:
+        model_id = self.default_combo.currentText().strip()
+        if not provider or not model_id:
             return
         config = dict(provider.get("config") or {})
-        config["default_model"] = item.text()
+        config["default_model"] = model_id
         updated = self.ctx.db.update_provider(str(provider["id"]), {"config": config})
         if not updated:
             QMessageBox.warning(self, "Could not save", "The provider could not be updated.")
             return
-        self.default_label.setText(f"Default model: {item.text()}")
-        toast_message(self, f"{item.text()} is now the default for {provider['name']}.")
+        selected_provider, _selected_model = self.ctx.db.selected_model()
+        if not selected_provider or selected_provider == str(provider["id"]):
+            self.ctx.set_active_model(str(provider["id"]), model_id)
+        self.default_label.setText(f"Default model: {model_id}")
+        toast_message(self, f"{model_id} is now the default for {provider['name']}.")
         self.models_changed.emit()

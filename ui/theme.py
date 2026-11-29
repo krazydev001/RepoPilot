@@ -14,80 +14,80 @@ from PySide6.QtGui import QColor, QFont, QIcon, QPalette
 from PySide6.QtWidgets import QApplication
 
 DARK = {
-    "BACKGROUND": "#09080E",
-    "SIDEBAR": "#0B0A12",
-    "SURFACE": "#121019",
-    "SURFACE_RAISED": "#181622",
-    "COMPOSER": "#100F17",
-    "COMPOSER_FOCUS": "#15121F",
-    "CODE": "#0C0B11",
-    "BORDER": "#252132",
-    "BORDER_STRONG": "#342D46",
-    "SOFT_DIVIDER": "#1C1928",
-    "TEXT": "#F4F3F8",
-    "TEXT_SOFT": "#DAD8E4",
-    "MUTED": "#B2AEBC",
-    "FAINT": "#827D8E",
+    "BACKGROUND": "#0A0A0F",
+    "SIDEBAR": "#0D0D13",
+    "SURFACE": "#13131A",
+    "SURFACE_RAISED": "#191922",
+    "COMPOSER": "#111118",
+    "COMPOSER_FOCUS": "#15151E",
+    "CODE": "#0C0C11",
+    "BORDER": "#23232E",
+    "BORDER_STRONG": "#34343F",
+    "SOFT_DIVIDER": "#1A1A23",
+    "TEXT": "#F5F5F9",
+    "TEXT_SOFT": "#D7D7E0",
+    "MUTED": "#A9A9B6",
+    "FAINT": "#7C7C8A",
     "DANGER": "#FF7A85",
     "SUCCESS": "#5BD6A2",
     "WARNING": "#E8C36B",
-    "BTN_BG": "#191722",
-    "BTN_BORDER": "#2D283C",
-    "BTN_HOVER": "#201D2C",
-    "BTN_HOVER_BORDER": "#3B3452",
-    "BTN_PRESSED": "#15131D",
-    "DISABLED_TEXT": "#686373",
-    "DISABLED_BORDER": "#211E2C",
-    "DISABLED_BG": "#121019",
-    "HOVER": "#1C1927",
-    "HOVER_BORDER": "#2A2639",
-    "SELECTED": "#231D35",
-    "SELECTED_STRONG": "#1F1A2E",
-    "SELECTED_BORDER": "#302947",
-    "INPUT_BG": "#121019",
-    "INPUT_BORDER": "#2A2639",
-    "MENU_BG": "#171420",
-    "MENU_BORDER": "#302B42",
-    "MENU_SELECTED": "#29223C",
-    "BUBBLE": "#1D1A29",
-    "BUBBLE_BORDER": "#2A2639",
-    "CHIP_BG": "#1A1724",
-    "CHIP_BORDER": "#2A2639",
-    "FEATURED_BG": "#1A1330",
-    "FEATURED_HOVER": "#211838",
-    "SCROLL": "#312B43",
-    "SCROLL_HOVER": "#433A5C",
-    "SECTION": "#8A8397",
-    "TAB": "#948DA1",
-    "STATUS_BAR": "#0E0C14",
-    "STATUS_BORDER": "#1D1A29",
-    "SPLITTER": "#1A1724",
-    "DANGER_BG": "#271719",
+    "BTN_BG": "#171720",
+    "BTN_BORDER": "#2A2A36",
+    "BTN_HOVER": "#1E1E28",
+    "BTN_HOVER_BORDER": "#3A3A48",
+    "BTN_PRESSED": "#13131A",
+    "DISABLED_TEXT": "#63636F",
+    "DISABLED_BORDER": "#1F1F28",
+    "DISABLED_BG": "#111118",
+    "HOVER": "#1A1A23",
+    "HOVER_BORDER": "#292935",
+    "SELECTED": "#201B2E",
+    "SELECTED_STRONG": "#1C1828",
+    "SELECTED_BORDER": "#322A46",
+    "INPUT_BG": "#111118",
+    "INPUT_BORDER": "#282834",
+    "MENU_BG": "#15151D",
+    "MENU_BORDER": "#2E2E3B",
+    "MENU_SELECTED": "#241D35",
+    "BUBBLE": "#1A1725",
+    "BUBBLE_BORDER": "#29253A",
+    "CHIP_BG": "#181822",
+    "CHIP_BORDER": "#2A2A36",
+    "FEATURED_BG": "#191331",
+    "FEATURED_HOVER": "#201839",
+    "SCROLL": "#2E2E3B",
+    "SCROLL_HOVER": "#42424F",
+    "SECTION": "#8A8A98",
+    "TAB": "#9494A2",
+    "STATUS_BAR": "#0C0C11",
+    "STATUS_BORDER": "#1A1A23",
+    "SPLITTER": "#1A1A23",
+    "DANGER_BG": "#26171A",
     "DANGER_BORDER": "#402429",
     "DANGER_HOVER_BORDER": "#5A2F36",
-    "SUBTLE_BG": "#121019",
-    "INPUT_FOCUS": "#171326",
-    "TOAST_BG": "#17131F",
+    "SUBTLE_BG": "#101017",
+    "INPUT_FOCUS": "#16161F",
+    "TOAST_BG": "#15151D",
     "TOAST_BORDER": "#3B2D57",
     "AMBIENT_A": "#7C5CFC",
     "AMBIENT_B": "#3B82F6",
 }
 
 LIGHT = {
-    "BACKGROUND": "#F5F5F9",
+    "BACKGROUND": "#F6F6F9",
     "SIDEBAR": "#FFFFFF",
     "SURFACE": "#FFFFFF",
-    "SURFACE_RAISED": "#F3F3F8",
+    "SURFACE_RAISED": "#F3F3F7",
     "COMPOSER": "#FFFFFF",
-    "COMPOSER_FOCUS": "#FAFAFE",
-    "CODE": "#F3F3F8",
-    "BORDER": "#E3E3EC",
-    "BORDER_STRONG": "#CFCFDB",
-    "SOFT_DIVIDER": "#EDEDF3",
-    "TEXT": "#16161C",
-    "TEXT_SOFT": "#3F3F4A",
-    "MUTED": "#5A5A66",
-    "FAINT": "#8B8B97",
+    "COMPOSER_FOCUS": "#FBFBFE",
+    "CODE": "#F4F4F8",
+    "BORDER": "#E2E2EA",
+    "BORDER_STRONG": "#CDCDD9",
+    "SOFT_DIVIDER": "#ECECF2",
+    "TEXT": "#15151B",
+    "TEXT_SOFT": "#3E3E49",
+    "MUTED": "#56565F",
+    "FAINT": "#87878F",
     "DANGER": "#D92D3C",
     "SUCCESS": "#0E8A5F",
     "WARNING": "#9A6B00",
@@ -457,8 +457,8 @@ QPushButton#ProviderButton:hover { color: {TEXT}; }
 QPushButton {
     background-color: {BTN_BG};
     border: 1px solid {BTN_BORDER};
-    border-radius: 10px;
-    padding: 7px 14px;
+    border-radius: 9px;
+    padding: 6px 12px;
     color: {TEXT};
 }
 QPushButton:hover { background-color: {BTN_HOVER}; border-color: {BTN_HOVER_BORDER}; }
@@ -804,6 +804,161 @@ QListWidget#SettingsNav::item:selected {
     padding-left: 8px;
 }
 QListWidget#SettingsNav::item:disabled { color: {FAINT}; }
+
+/* ---- Redesigned shell ------------------------------------------------ */
+QWidget#PageHeader, QFrame#PageHeader {
+    background-color: {BACKGROUND};
+    border-bottom: 1px solid {SOFT_DIVIDER};
+}
+QWidget#ChatHeader, QWidget#BuildHeader {
+    background-color: {BACKGROUND};
+    border-bottom: 1px solid {SOFT_DIVIDER};
+}
+QLabel[role="page-title"] { font-size: 16pt; font-weight: 700; letter-spacing: -0.3px; }
+QLabel[role="caption"] { color: {FAINT}; font-size: 8pt; }
+
+QPushButton[variant="chip"] {
+    background-color: transparent;
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+    padding: 4px 9px;
+    color: {MUTED};
+    font-size: 8.5pt;
+}
+QPushButton[variant="chip"]:hover {
+    background-color: {HOVER};
+    border-color: {BORDER_STRONG};
+    color: {TEXT};
+}
+QPushButton[variant="chip"]:disabled { color: {DISABLED_TEXT}; border-color: {DISABLED_BORDER}; }
+QPushButton[variant="intent"] {
+    background-color: transparent;
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+    padding: 4px 10px;
+    color: {MUTED};
+    font-size: 8pt;
+    font-weight: 600;
+}
+QPushButton[variant="intent"]:hover { color: {TEXT}; border-color: {BORDER_STRONG}; background-color: {HOVER}; }
+QPushButton[variant="intent"]:checked {
+    color: {TEXT};
+    border-color: __ACCENT__;
+    background-color: __ACCENT_SOFT__;
+}
+QPushButton[variant="process"] {
+    background-color: transparent;
+    border: 1px solid {BORDER};
+    border-radius: 7px;
+    padding: 3px 9px;
+    color: {MUTED};
+    font-size: 8pt;
+}
+QPushButton[variant="process"]:hover {
+    color: {TEXT};
+    border-color: {BORDER_STRONG};
+    background-color: {HOVER};
+}
+QPushButton[variant="process"]:disabled {
+    color: {DISABLED_TEXT};
+    border-color: {DISABLED_BORDER};
+    background-color: transparent;
+}
+QPushButton[variant="segment"] {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 5px 12px;
+    color: {MUTED};
+    font-size: 8.5pt;
+    font-weight: 600;
+}
+QPushButton[variant="segment"]:hover { color: {TEXT}; background-color: {HOVER}; }
+QPushButton[variant="segment"]:checked {
+    background-color: {SURFACE_RAISED};
+    border-color: {BORDER_STRONG};
+    color: {TEXT};
+}
+QFrame#SegmentedControl {
+    background-color: {SUBTLE_BG};
+    border: 1px solid {BORDER};
+    border-radius: 10px;
+}
+
+/* Inline build process block (chat transcript) */
+QFrame#ProcessBlock {
+    background-color: {SURFACE};
+    border: 1px solid {BORDER};
+    border-radius: 12px;
+}
+QFrame#ProcessBlock[processState="running"] { border-color: __ACCENT__; }
+QFrame#ProcessBlock[processState="completed"] { border-color: {SUCCESS}; }
+QFrame#ProcessBlock[processState="failed"] { border-color: {DANGER_BORDER}; }
+QLabel#ProcessTitle { color: {TEXT}; font-size: 10pt; font-weight: 600; }
+QLabel#ProcessMeta { color: {FAINT}; font-size: 8pt; }
+QLabel#ProcessPhaseLine { color: {MUTED}; font-size: 8pt; }
+QPlainTextEdit#ProcessLog {
+    background-color: {CODE};
+    border: 1px solid {SOFT_DIVIDER};
+    border-radius: 8px;
+    padding: 6px 8px;
+    selection-background-color: __ACCENT__;
+}
+QLabel#StatusChip {
+    color: {MUTED};
+    background-color: {CHIP_BG};
+    border: 1px solid {CHIP_BORDER};
+    border-radius: 8px;
+    padding: 2px 8px;
+    font-size: 8pt;
+    font-weight: 600;
+}
+
+/* Terminal */
+QWidget#TerminalPage { background-color: {BACKGROUND}; }
+QPlainTextEdit#TerminalOutput {
+    background-color: {CODE};
+    border: 1px solid {BORDER};
+    border-radius: 10px;
+    padding: 10px 12px;
+    selection-background-color: __ACCENT__;
+    color: {TEXT_SOFT};
+}
+QLineEdit#TerminalInput {
+    background-color: {INPUT_BG};
+    border: 1px solid {INPUT_BORDER};
+    border-radius: 9px;
+    padding: 8px 10px;
+    color: {TEXT};
+}
+QLineEdit#TerminalInput:focus { border-color: __ACCENT__; background-color: {INPUT_FOCUS}; }
+QLineEdit#TerminalInput:disabled { color: {DISABLED_TEXT}; }
+QLabel#TerminalPath { color: {FAINT}; font-size: 8pt; }
+QLabel#TerminalPrompt { color: __ACCENT__; font-size: 11pt; font-weight: 700; }
+
+/* Shared cards, stats and empty states */
+QFrame#EmptyState {
+    background-color: {SUBTLE_BG};
+    border: 1px dashed {BORDER};
+    border-radius: 12px;
+}
+QLabel#EmptyStateTitle { color: {TEXT}; font-size: 10pt; font-weight: 600; }
+QFrame#StatCard {
+    background-color: {SURFACE};
+    border: 1px solid {BORDER};
+    border-radius: 10px;
+}
+QLabel#StatValue { color: {TEXT}; font-size: 14pt; font-weight: 700; }
+QLabel#StatLabel { color: {SECTION}; font-size: 8pt; font-weight: 600; letter-spacing: 0.3px; }
+QPushButton#NewBuildButton {
+    background-color: {SURFACE};
+    border: 1px solid {BORDER};
+    border-radius: 9px;
+    color: {TEXT_SOFT};
+    font-weight: 600;
+}
+QPushButton#NewBuildButton:hover { background-color: {HOVER}; border-color: {BORDER_STRONG}; color: {TEXT}; }
+QPushButton#NewProjectButton { border-radius: 9px; }
 """
 
 

@@ -35,7 +35,7 @@ from repopilot.build import (
 from . import theme
 from .context import AppContext
 from .icons import icon
-from .models import cached_models, discover_models
+from .models import discover_models, provider_model_choices, provider_status
 from .widgets import icon_button, muted, section
 from .workers import AsyncTask
 
@@ -232,19 +232,10 @@ class BuildConfigDialog(QDialog):
         self.provider_combo.blockSignals(False)
         if not providers:
             self.provider_combo.addItem("No connected providers", "")
+        self._update_provider_hint()
 
     def _model_choices(self, provider_id: str, additional: str = "") -> list[str]:
-        provider = self.ctx.db.get_provider(provider_id) if provider_id else None
-        choices = [
-            str(item.get("id"))
-            for item in cached_models(self.ctx, provider_id)
-            if item.get("id")
-        ]
-        default = str((provider.get("config") or {}).get("default_model") or "") if provider else ""
-        for value in (default, additional):
-            if value and value not in choices:
-                choices.append(value)
-        return choices
+        return provider_model_choices(self.ctx, provider_id, additional)
 
     def _set_models(self, provider_id: str, selected: str = "") -> None:
         models = self._model_choices(provider_id, selected)
@@ -314,7 +305,26 @@ class BuildConfigDialog(QDialog):
         self.phase_hint.setVisible(not checked)
 
     def _provider_index_changed(self, _index: int) -> None:
+        self._update_provider_hint()
         self._set_models(self.provider_combo.currentData() or "")
+
+    def _update_provider_hint(self) -> None:
+        """Show the live connection state for the selected planner API."""
+
+        provider_id = str(self.provider_combo.currentData() or "")
+        provider = self.ctx.db.get_provider(provider_id) if provider_id else None
+        status = provider_status(self.ctx, provider)
+        if provider is None:
+            self.provider_combo.setToolTip("Connect an AI provider in Settings → AI Providers")
+            self.refresh_button.setToolTip("No provider selected")
+            return
+        detail = {
+            "connected": "key saved, models can be discovered",
+            "key required": "add an API key before discovering models",
+            "disconnected": "provider is disabled",
+        }.get(status, status)
+        self.provider_combo.setToolTip(f"{provider['name']} · {detail}")
+        self.refresh_button.setToolTip(f"Discover models · {detail}")
 
     def _discover_models(self) -> None:
         provider_id = str(self.provider_combo.currentData() or "")

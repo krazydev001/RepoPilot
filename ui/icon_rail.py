@@ -11,9 +11,10 @@ from .icons import icon, logo_pixmap
 RAIL_WIDTH = 58
 
 NAV_ITEMS = (
-    ("chat", "Chat", "file-text"),
-    ("build", "Build", "bot"),
-    ("projects", "Projects", "folder"),
+    ("chat", "Chat (Ctrl+1)", "file-text"),
+    ("build", "Build (Ctrl+2)", "bot"),
+    ("projects", "Projects (Ctrl+3)", "folder"),
+    ("terminal", "Terminal (Ctrl+4)", "terminal"),
 )
 
 
