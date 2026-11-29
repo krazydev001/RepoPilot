@@ -17,9 +17,12 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMenu,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
+
+from repopilot.build import BUILD_MODE
 
 from . import motion, theme
 from .icons import icon, logo_pixmap
@@ -35,8 +38,6 @@ from .widgets import (
 
 NAV_ITEMS = [
     ("projects", "Projects", "folder"),
-    ("reviews", "Code Reviews", "shield"),
-    ("testing", "Testing", "flask"),
 ]
 
 MODE_META = {
@@ -56,17 +57,23 @@ ACTIVITY_META = {
     "error": ("Needs attention", theme.DANGER),
 }
 
-EXPANDED_WIDTH = 272
-COLLAPSED_WIDTH = 64
+EXPANDED_WIDTH = 320
+COLLAPSED_WIDTH = 72
+
+
 
 
 class Sidebar(QWidget):
     new_chat_requested = Signal()
+    new_build_requested = Signal()
+    new_project_requested = Signal()
+    project_opened = Signal(str)
     conversation_selected = Signal(str)
     conversation_deleted = Signal(str)
     conversation_renamed = Signal(str, str)
     nav_requested = Signal(str)
     settings_requested = Signal()
+    pc_info_requested = Signal()
     providers_requested = Signal()
     project_requested = Signal()
     search_toggled = Signal(bool)
@@ -82,11 +89,16 @@ class Sidebar(QWidget):
         self._titles: dict[str, str] = {}
         self._activity_state = "ready"
         self._activity_detail = ""
+        self._workspace_mode = "chat"
+        self._conversations: list[dict[str, Any]] = []
+        self._projects: list[dict[str, Any]] = []
+        self._active_project = ""
 
         self.setFixedWidth(EXPANDED_WIDTH)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
         root = QVBoxLayout(self)
-        root.setContentsMargins(13, 24, 13, 14)
-        root.setSpacing(10)
+        root.setContentsMargins(14, 16, 14, 12)
+        root.setSpacing(8)
         self._root_layout = root
 
         # -- brand ---------------------------------------------------------
@@ -101,19 +113,26 @@ class Sidebar(QWidget):
         self.brand_label = QLabel("RepoPilot")
         self.brand_label.setObjectName("BrandLabel")
         top.addWidget(self.brand_label)
+        self.workspace_badge = QLabel("CHAT")
+        self.workspace_badge.setObjectName("WorkspaceBadge")
+        self.workspace_badge.setToolTip("Active workspace")
+        top.addWidget(self.workspace_badge)
         top.addStretch(1)
+        root.addLayout(top)
+
+        # Secondary app controls live in the icon rail. Keep these objects alive
+        # for existing integrations, but out of the cramped brand row.
         self.theme_button = icon_button(self._theme_icon(), self._theme_tooltip())
         self.theme_button.setObjectName("ThemeToggle")
         self.theme_button.clicked.connect(self.theme_toggled)
-        top.addWidget(self.theme_button)
-        self.search_button = icon_button("search", "Search conversations")
+        self.theme_button.setVisible(False)
+        self.search_button = icon_button("search", "Search conversations", button_size=26)
         self.search_button.setObjectName("SidebarSearch")
         self.search_button.clicked.connect(self._toggle_search)
-        top.addWidget(self.search_button)
+        self.search_button.setVisible(False)
         self.collapse_button = icon_button("panel-left", "Collapse sidebar")
         self.collapse_button.clicked.connect(self._toggle_collapsed)
-        top.addWidget(self.collapse_button)
-        root.addLayout(top)
+        self.collapse_button.setVisible(False)
 
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search chats")
@@ -131,7 +150,21 @@ class Sidebar(QWidget):
         self.new_chat_button.clicked.connect(self.new_chat_requested)
         root.addWidget(self.new_chat_button)
 
-        root.addSpacing(12)
+        self.new_build_button = nav_button("New Build", "bot")
+        self.new_build_button.setObjectName("NewBuildButton")
+        self.new_build_button.setCheckable(False)
+        self.new_build_button.setToolTip("Start a configured build session")
+        self.new_build_button.clicked.connect(self.new_build_requested)
+        root.addWidget(self.new_build_button)
+
+        self.new_project_button = nav_button("New Project", "folder-plus")
+        self.new_project_button.setObjectName("NewProjectButton")
+        self.new_project_button.setCheckable(False)
+        self.new_project_button.setToolTip("Attach a new project folder")
+        self.new_project_button.clicked.connect(self.new_project_requested)
+        root.addWidget(self.new_project_button)
+
+        root.addSpacing(6)
         nav = QVBoxLayout()
         nav.setSpacing(6)
         self._group = QButtonGroup(self)
@@ -143,7 +176,12 @@ class Sidebar(QWidget):
             self._group.addButton(button)
             nav.addWidget(button)
             self._nav_buttons[key] = button
-        root.addLayout(nav)
+        # Navigation moved to the far-left icon rail; keep the buttons alive so
+        # existing integrations and checks can still drive page selection.
+        self._nav_host = QWidget(self)
+        self._nav_host.setLayout(nav)
+        self._nav_host.setVisible(False)
+        root.addWidget(self._nav_host)
 
         # -- workspace status ---------------------------------------------
         self.project_card = QPushButton()
@@ -206,11 +244,31 @@ class Sidebar(QWidget):
         root.addWidget(self.activity_pill)
         self._status_rows = (activity_row,)
 
+        # -- projects ------------------------------------------------------
+        self.projects_header = QHBoxLayout()
+        self.projects_label = label("PROJECTS", "section")
+        self.projects_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.projects_header.addWidget(self.projects_label)
+        self.projects_header.setSpacing(4)
+        root.addSpacing(2)
+        root.addLayout(self.projects_header)
+
+        self.project_list = QListWidget()
+        self.project_list.setObjectName("ProjectList")
+        self.project_list.setMinimumHeight(44)
+        self.project_list.setMaximumHeight(190)
+        self.project_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.project_list.setToolTip("Open an attached project")
+        self.project_list.itemClicked.connect(self._activate_project)
+        self.project_list.itemActivated.connect(self._activate_project)
+        root.addWidget(self.project_list)
+
         # -- recents -------------------------------------------------------
         self.recents_header = QHBoxLayout()
-        self.recents_label = label("RECENT", "section")
+        self.recents_label = label("CONVERSATIONS", "section")
+        self.recents_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.recents_header.addWidget(self.recents_label)
-        self.recents_header.addStretch(1)
+        self.recents_header.addWidget(self.search_button)
         root.addSpacing(2)
         root.addLayout(self.recents_header)
 
@@ -232,11 +290,20 @@ class Sidebar(QWidget):
         self.settings_button.clicked.connect(self.settings_requested)
         root.addWidget(self.settings_button)
 
-        self.provider_row = QWidget()
+        self.pc_info_button = nav_button("PC Information", "device")
+        self.pc_info_button.setObjectName("SystemInfoButton")
+        self.pc_info_button.setCheckable(False)
+        self.pc_info_button.setToolTip("Local machine and application diagnostics")
+        self.pc_info_button.clicked.connect(self.pc_info_requested)
+        root.addWidget(self.pc_info_button)
+
+        self.provider_row = QFrame()
+        self.provider_row.setObjectName("ConnectionStrip")
         provider_layout = QHBoxLayout(self.provider_row)
-        provider_layout.setContentsMargins(10, 4, 10, 4)
+        provider_layout.setContentsMargins(10, 7, 10, 7)
         provider_layout.setSpacing(8)
         self.provider_dot = dot(theme.FAINT, 7)
+        provider_layout.addWidget(self.provider_dot)
         self.provider_button = QPushButton("Checking providers…")
         self.provider_button.setObjectName("ProviderButton")
         self.provider_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -268,7 +335,10 @@ class Sidebar(QWidget):
         self.set_mode("manual")
         self.set_activity("ready", "Ready")
         self.project_card.setVisible(False)
+        self.projects_label.setVisible(False)
+        self.project_list.setVisible(False)
         self.recents_label.setVisible(False)
+        self.set_workspace_mode("chat")
 
     # -- construction helpers --------------------------------------------
 
@@ -299,6 +369,11 @@ class Sidebar(QWidget):
 
         self._apply_collapsed(collapsed, animate=False)
 
+    def toggle_collapsed(self) -> None:
+        """Toggle the sidebar from an external control such as the icon rail."""
+
+        self._toggle_collapsed()
+
     def _toggle_collapsed(self) -> None:
         target = not self._collapsed
         self._apply_collapsed(target, animate=True)
@@ -313,68 +388,81 @@ class Sidebar(QWidget):
             motion.animate_width(self, width)
         else:
             self.setFixedWidth(width)
+
         if collapsed:
-            self._root_layout.setContentsMargins(8, 12, 8, 10)
-            self._root_layout.setSpacing(4)
-            self._logo.setFixedSize(20, 20)
-            logo = logo_pixmap(20)
-            if not logo.isNull():
-                self._logo.setPixmap(logo)
-            self.collapse_button.setFixedSize(24, 24)
-            self.collapse_button.setIconSize(QSize(16, 16))
-        else:
-            self._root_layout.setContentsMargins(13, 24, 13, 14)
-            self._root_layout.setSpacing(10)
+            self._root_layout.setContentsMargins(8, 14, 8, 10)
+            self._root_layout.setSpacing(5)
             self._logo.setFixedSize(22, 22)
             logo = logo_pixmap(22)
             if not logo.isNull():
                 self._logo.setPixmap(logo)
-            self.collapse_button.setFixedSize(30, 30)
-            self.collapse_button.setIconSize(QSize(18, 18))
+        else:
+            self._root_layout.setContentsMargins(14, 16, 14, 12)
+            self._root_layout.setSpacing(8)
+            self._logo.setFixedSize(24, 24)
+            logo = logo_pixmap(24)
+            if not logo.isNull():
+                self._logo.setPixmap(logo)
+
+        has_projects = self.project_list.count() > 0
+        has_conversations = self.list.count() > 0
         self.brand_label.setVisible(not collapsed)
-        self.search_button.setVisible(not collapsed)
-        self.recents_label.setVisible(not collapsed)
+        self.workspace_badge.setVisible(not collapsed)
+        self.projects_label.setVisible(not collapsed and has_projects)
+        self.project_list.setVisible(not collapsed and has_projects)
+        self.recents_label.setVisible(not collapsed and has_conversations)
+        self.search_button.setVisible(not collapsed and has_conversations)
         self.list.setVisible(not collapsed)
         self.search.setVisible(False if collapsed else self.search.isVisible())
-        self.project_card.setVisible(not collapsed)
+        self.project_card.setVisible(
+            not collapsed and self.project_title.text() != "No project attached"
+        )
         self.profile_name.setVisible(not collapsed)
         self.profile_detail.setVisible(not collapsed)
         self.provider_button.setVisible(not collapsed)
-        self.provider_row.layout().setContentsMargins(
-            14 if collapsed else 10, 4, 10, 4
-        )
+        self.provider_dot.setVisible(True)
+        self.provider_row.layout().setContentsMargins(11 if collapsed else 10, 6, 8, 6)
         for layout in self._status_rows:
-            layout.setContentsMargins(12 if collapsed else 8, 2, 8, 2)
-            for index in (1,):
-                item = layout.itemAt(index)
-                if item is not None and item.widget() is not None:
-                    item.widget().setVisible(not collapsed)
-        self.project_title.setVisible(not collapsed)
-        self.project_meta.setVisible(not collapsed)
-        self.mode_label.setVisible(not collapsed)
-        self.activity_label.setVisible(not collapsed)
+            layout.setContentsMargins(10 if collapsed else 8, 2, 8, 2)
+            item = layout.itemAt(1)
+            if item is not None and item.widget() is not None:
+                item.widget().setVisible(not collapsed)
+        for widget in (self.project_title, self.project_meta, self.mode_label, self.activity_label):
+            widget.setVisible(not collapsed)
 
         self.new_chat_button.setText("" if collapsed else "New Chat")
-        self.project_card.setVisible(False if collapsed else self.project_title.text() != "No project attached")
-        self.recents_label.setVisible(self.list.count() > 0 and not collapsed)
+        self.new_build_button.setText("" if collapsed else "New Build")
+        self.new_project_button.setText("" if collapsed else "New Project")
         self.new_chat_button.setToolTip("New chat")
-        for key, text, icon_name in NAV_ITEMS:
+        self.new_build_button.setToolTip("New build")
+        self.new_project_button.setToolTip("Attach a new project folder")
+        for key, text, _icon_name in NAV_ITEMS:
             button = self._nav_buttons[key]
             button.setText("" if collapsed else text)
             button.setToolTip(text)
         self.settings_button.setText("" if collapsed else "Settings")
         self.settings_button.setToolTip("Settings")
+        self.pc_info_button.setText("" if collapsed else "PC Information")
+        self.pc_info_button.setToolTip("Local machine and application diagnostics")
 
-        for button in (self.new_chat_button, self.settings_button, *self._nav_buttons.values()):
+        for button in (
+            self.new_chat_button,
+            self.new_build_button,
+            self.new_project_button,
+            self.settings_button,
+            self.pc_info_button,
+            *self._nav_buttons.values(),
+        ):
             if collapsed:
                 button.setFixedHeight(36)
                 button.setIconSize(QSize(19, 19))
             else:
                 button.setMinimumHeight(34)
-                button.setMaximumHeight(16777215)
+                button.setMaximumHeight(40)
                 button.setIconSize(QSize(18, 18))
-        self.collapse_button.setToolTip("Expand sidebar" if collapsed else "Collapse sidebar")
-        self.collapse_button.setIcon(icon("panel-left", theme.MUTED, 16 if collapsed else 18))
+        if collapsed:
+            self.collapse_button.setToolTip("Expand sidebar")
+            self.collapse_button.setIcon(icon("panel-left", theme.MUTED, 16))
 
     def _toggle_search(self) -> None:
         if self._collapsed:
@@ -390,18 +478,19 @@ class Sidebar(QWidget):
 
     def set_providers(self, connected: int, total: int) -> None:
         if connected:
-            text = f"{connected} provider{'s' if connected != 1 else ''} connected"
+            text = "Connected"
             self.provider_dot.setStyleSheet(
                 f"background-color: {theme.SUCCESS}; border-radius: 4px;"
             )
         else:
-            text = "No providers connected"
+            text = "No connection"
             self.provider_dot.setStyleSheet(
                 f"background-color: {theme.FAINT}; border-radius: 4px;"
             )
+        # Keep the strip narrow; the detail lives in the tooltip and settings.
         self.provider_button.setText(text)
         self.provider_button.setToolTip(
-            f"{connected} of {total} providers enabled · Settings → AI Providers"
+            f"{connected} of {total} providers enabled · click to manage APIs"
         )
 
     def set_mode(self, mode: str) -> None:
@@ -427,6 +516,14 @@ class Sidebar(QWidget):
             "QPushButton#ProjectCard:hover { border-color: "
             f"{theme.BORDER_STRONG}; background-color: {theme.SURFACE}; }}"
         )
+
+    def set_workspace_mode(self, mode: str) -> None:
+        """Reflect the active Chat/Build workspace in the sidebar badge."""
+
+        self._workspace_mode = BUILD_MODE if str(mode) == BUILD_MODE else "chat"
+        label_text = "BUILD" if self._workspace_mode == BUILD_MODE else "CHAT"
+        self.workspace_badge.setText(label_text)
+        self.workspace_badge.setToolTip(f"{label_text.title()} workspace")
 
     def set_activity(self, state: str, detail: str = "") -> None:
         text, color = ACTIVITY_META.get(str(state), (str(state).title() or "Ready", theme.FAINT))
@@ -462,7 +559,45 @@ class Sidebar(QWidget):
 
     # -- conversations ----------------------------------------------------
 
+    def set_projects(self, projects: list[dict[str, Any]], active_id: str = "") -> None:
+        """Render only attached projects as a compact, clickable list."""
+
+        self._projects = list(projects)
+        self._active_project = str(active_id or self._active_project or "")
+        self.project_list.blockSignals(True)
+        self.project_list.clear()
+        for project in self._projects:
+            project_id = str(project.get("id") or "")
+            item = QListWidgetItem(
+                icon("folder", theme.ACCENT, 15),
+                str(project.get("name") or "Untitled project"),
+            )
+            item.setData(Qt.ItemDataRole.UserRole, project_id)
+            count = int(project.get("file_count") or 0)
+            item.setToolTip(
+                f"{project.get('root_path') or ''}\n{count} indexed files · click to open"
+            )
+            item.setSizeHint(QSize(0, 34))
+            self.project_list.addItem(item)
+            if project_id and project_id == self._active_project:
+                self.project_list.setCurrentItem(item)
+        self.project_list.blockSignals(False)
+        self.projects_label.setVisible(bool(projects) and not self._collapsed)
+        self.project_list.setVisible(bool(projects) and not self._collapsed)
+        self._apply_filters()
+
+    def set_active_project(self, project_id: str) -> None:
+        self._active_project = str(project_id or "")
+        for row in range(self.project_list.count()):
+            item = self.project_list.item(row)
+            if str(item.data(Qt.ItemDataRole.UserRole) or "") == self._active_project:
+                self.project_list.blockSignals(True)
+                self.project_list.setCurrentRow(row)
+                self.project_list.blockSignals(False)
+                return
+
     def set_conversations(self, conversations: list[dict[str, Any]], active_id: str = "") -> None:
+        self._conversations = list(conversations)
         self._titles = {}
         self.recents_label.setVisible(bool(conversations) and not self._collapsed)
         self.list.blockSignals(True)
@@ -470,19 +605,38 @@ class Sidebar(QWidget):
         for conversation in conversations:
             title = str(conversation.get("title") or "New chat")
             conversation_id = str(conversation.get("id") or "")
+            is_build = str(conversation.get("workspace_mode") or "chat") == BUILD_MODE
+            listed = f"Build · {title}" if is_build else title
             self._titles[conversation_id] = title
-            item = QListWidgetItem(title)
+            item = QListWidgetItem(listed)
             item.setData(Qt.ItemDataRole.UserRole, conversation_id)
             count = conversation.get("message_count", 0)
-            item.setToolTip(f"{title}\n{count} message{'s' if count != 1 else ''}")
+            item.setToolTip(
+                f"{'Build' if is_build else 'Chat'}: {title}\n"
+                f"{count} message{'s' if count != 1 else ''}"
+            )
             item.setSizeHint(QSize(0, 32))
             self.list.addItem(item)
             if conversation.get("id") == active_id:
                 self.list.setCurrentItem(item)
         self.list.blockSignals(False)
-        self._filter(self.search.text())
+        self._apply_filters()
         if active_id:
             self.set_active_conversation(active_id)
+
+    def _activate_project(self, item: QListWidgetItem) -> None:
+        project_id = str(item.data(Qt.ItemDataRole.UserRole) or "")
+        if not project_id:
+            return
+        self._active_project = project_id
+        self.project_opened.emit(project_id)
+
+    def _apply_filters(self) -> None:
+        needle = (self.search.text() or "").strip().lower()
+        for row in range(self.list.count()):
+            item = self.list.item(row)
+            hidden = bool(needle) and needle not in item.text().lower()
+            item.setHidden(hidden)
 
     def set_active_conversation(self, conversation_id: str | None) -> None:
         for row in range(self.list.count()):
@@ -494,11 +648,8 @@ class Sidebar(QWidget):
                 return
         self.list.clearSelection()
 
-    def _filter(self, text: str) -> None:
-        needle = (text or "").strip().lower()
-        for row in range(self.list.count()):
-            item = self.list.item(row)
-            item.setHidden(bool(needle) and needle not in item.text().lower())
+    def _filter(self, _text: str) -> None:
+        self._apply_filters()
 
     def _activate_item(self, item: QListWidgetItem) -> None:
         conversation_id = item.data(Qt.ItemDataRole.UserRole)
@@ -556,6 +707,9 @@ class Sidebar(QWidget):
             icon("panel-left", theme.MUTED, 16 if self._collapsed else 18)
         )
         self.settings_button.setIcon(icon("settings", theme.MUTED, 18))
+        self.pc_info_button.setIcon(icon("device", theme.MUTED, 18))
+        self.new_build_button.setIcon(icon("bot", theme.MUTED, 18))
+        self.new_project_button.setIcon(icon("folder-plus", theme.MUTED, 18))
         for name, button in self._nav_buttons.items():
             selected_icon(button, button.isChecked())
             button.setIcon(

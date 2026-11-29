@@ -1,4 +1,4 @@
-"""One settings window: grouped navigation and a page per area."""
+"""Settings: a categorized desktop workspace built from real, working controls."""
 
 from __future__ import annotations
 
@@ -18,6 +18,8 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
+from .about_page import AboutPage
+from .advanced_page import AdvancedPage
 from .appearance_page import AppearancePage
 from .context import AppContext
 from .git_settings_page import GitSettingsPage
@@ -27,20 +29,81 @@ from .models_page import ModelsPage
 from .project_settings_page import ProjectSettingsPage
 from .provider_settings import ProviderSettingsPage
 from .settings_page import SettingsPage
+from .storage_page import StoragePage
 from .widgets import icon_button
 
 # group, key, label, icon
 CATEGORIES = [
-    ("Connected tools", "providers", "AI Providers", "key"),
-    ("Connected tools", "mcp", "MCP Server", "server"),
-    ("Connected tools", "models", "Models", "layers"),
-    ("Connected tools", "git", "Git Integration", "git-branch"),
-    ("Workspace", "projects", "Projects", "folder"),
-    ("Application", "appearance", "Appearance", "moon"),
     ("Application", "general", "General", "settings"),
+    ("Application", "appearance", "Appearance", "moon"),
+    ("AI & Providers", "providers", "Providers", "key"),
+    ("AI & Providers", "models", "Models", "layers"),
+    ("Agents & MCP", "mcp", "MCP & Agents", "server"),
+    ("Workspace", "projects", "Projects", "folder"),
+    ("Workspace", "git", "Git", "git-branch"),
+    ("System", "storage", "Storage & Data", "database"),
+    ("System", "advanced", "Advanced", "sliders"),
+    ("System", "about", "About RepoPilot", "info"),
 ]
 
-GROUP_ORDER = ("Connected tools", "Workspace", "Application")
+GROUP_ORDER = ("Application", "AI & Providers", "Agents & MCP", "Workspace", "System")
+
+# key: (heading, description, extra search words)
+CATEGORY_META = {
+    "general": (
+        "General",
+        "Workspace defaults and how much project context each request may use.",
+        "startup mode scan context budget",
+    ),
+    "appearance": (
+        "Appearance",
+        "Theme, accent colour, text size, motion and interface options.",
+        "dark light accent font density animation sidebar",
+    ),
+    "providers": (
+        "Providers",
+        "API connections, credentials and connection tests. Keys stay in the "
+        "Credential Manager.",
+        "api key endpoint connection credentials",
+    ),
+    "models": (
+        "Models",
+        "Discover the models a provider offers and choose its default model.",
+        "model default discovery",
+    ),
+    "mcp": (
+        "MCP & Agents",
+        "MCP server status, coding agents, tool availability and approvals.",
+        "agent tools connector approvals server",
+    ),
+    "projects": (
+        "Projects",
+        "Attached project folders, project settings, re-indexing and removal.",
+        "workspace folder attach index",
+    ),
+    "git": (
+        "Git",
+        "Repository diagnostics and the identity RepoPilot commits with.",
+        "branch commit remote repository",
+    ),
+    "storage": (
+        "Storage & Data",
+        "Database location, stored counts and creating a fresh database.",
+        "database data folder backup history cache",
+    ),
+    "advanced": (
+        "Advanced",
+        "Scanning ignores, test timeout and lower-level behaviour.",
+        "ignored folders test timeout developer",
+    ),
+    "about": (
+        "About RepoPilot",
+        "Version, runtime and local diagnostics for this installation.",
+        "version license update python qt",
+    ),
+}
+
+DEFAULT_CATEGORY = "general"
 
 
 class SettingsWindow(QDialog):
@@ -53,49 +116,57 @@ class SettingsWindow(QDialog):
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.ctx = ctx
-        self._current_key = "providers"
+        self._current_key = DEFAULT_CATEGORY
         self.setWindowTitle("Settings")
-        self.setMinimumSize(980, 660)
-        self.resize(1100, 740)
+        self.setMinimumSize(1000, 680)
+        self.resize(1160, 780)
         self.setModal(False)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-
         layout.addWidget(self._build_rail())
 
         content = QWidget()
+        content.setObjectName("SettingsContent")
         content_layout = QVBoxLayout(content)
         content_layout.setContentsMargins(0, 0, 0, 0)
         content_layout.setSpacing(0)
 
         context_bar = QFrame()
         context_bar.setObjectName("SettingsContextBar")
-        context_layout = QHBoxLayout(context_bar)
-        context_layout.setContentsMargins(24, 12, 20, 12)
-        context_layout.setSpacing(10)
+        context_layout = QVBoxLayout(context_bar)
+        context_layout.setContentsMargins(28, 14, 20, 13)
+        context_layout.setSpacing(4)
 
+        top_row = QHBoxLayout()
+        top_row.setSpacing(8)
         breadcrumb = QLabel("Settings")
         breadcrumb.setObjectName("SettingsBreadcrumb")
-        context_layout.addWidget(breadcrumb)
-        self.current_crumb = QLabel("AI Providers")
+        top_row.addWidget(breadcrumb)
+        self.current_crumb = QLabel("General")
         self.current_crumb.setObjectName("SettingsCurrent")
-        context_layout.addWidget(self.current_crumb)
-        context_layout.addStretch(1)
+        top_row.addWidget(self.current_crumb)
+        top_row.addStretch(1)
 
         self.context_dot = QLabel()
         self.context_dot.setObjectName("SettingsStatusDot")
         self.context_dot.setFixedSize(7, 7)
-        context_layout.addWidget(self.context_dot)
+        top_row.addWidget(self.context_dot)
         self.context_status = QLabel("MCP off")
         self.context_status.setObjectName("SettingsStatusChip")
-        context_layout.addWidget(self.context_status)
-        context_layout.addSpacing(8)
+        top_row.addWidget(self.context_status)
+        top_row.addSpacing(6)
         close_button = icon_button("x", "Close settings", size=15, button_size=28)
         close_button.setObjectName("SettingsClose")
         close_button.clicked.connect(self.close)
-        context_layout.addWidget(close_button)
+        top_row.addWidget(close_button)
+        context_layout.addLayout(top_row)
+
+        self.current_description = QLabel("")
+        self.current_description.setObjectName("SettingsDescription")
+        self.current_description.setWordWrap(True)
+        context_layout.addWidget(self.current_description)
         content_layout.addWidget(context_bar)
 
         self.stack = QStackedWidget()
@@ -111,16 +182,22 @@ class SettingsWindow(QDialog):
         self.general_page = SettingsPage(ctx)
         self.git_page = GitSettingsPage(ctx)
         self.projects_page = ProjectSettingsPage(ctx)
+        self.storage_page = StoragePage(ctx)
+        self.advanced_page = AdvancedPage(ctx)
+        self.about_page = AboutPage(ctx)
 
         self.scrolls: dict[str, QScrollArea] = {}
         for key, page in (
-            ("providers", self.providers_page),
-            ("mcp", self.mcp_page),
-            ("models", self.models_page),
-            ("appearance", self.appearance_page),
             ("general", self.general_page),
-            ("git", self.git_page),
+            ("appearance", self.appearance_page),
+            ("providers", self.providers_page),
+            ("models", self.models_page),
+            ("mcp", self.mcp_page),
             ("projects", self.projects_page),
+            ("git", self.git_page),
+            ("storage", self.storage_page),
+            ("advanced", self.advanced_page),
+            ("about", self.about_page),
         ):
             self.pages[key] = page
             scroll = QScrollArea()
@@ -134,60 +211,67 @@ class SettingsWindow(QDialog):
 
         self.providers_page.providers_changed.connect(self._providers_changed)
         self.general_page.settings_changed.connect(self.settings_changed)
+        self.advanced_page.settings_changed.connect(self.settings_changed)
         self.appearance_page.appearance_changed.connect(self.appearance_changed)
         self.models_page.models_changed.connect(self.providers_changed)
         self.projects_page.projects_changed.connect(self.projects_changed)
+        self.storage_page.settings_changed.connect(self.projects_changed)
         self.git_page.open_git_requested.connect(self.open_git_requested)
 
         self._build_nav()
-        self.show_category("providers")
+        self.show_category(DEFAULT_CATEGORY)
 
-    # -- construction -----------------------------------------------------
+    # -- rail -------------------------------------------------------------
 
     def _build_rail(self) -> QWidget:
         rail = QWidget()
         rail.setObjectName("SettingsRail")
-        rail.setFixedWidth(248)
+        rail.setFixedWidth(268)
         rail_layout = QVBoxLayout(rail)
-        rail_layout.setContentsMargins(18, 20, 14, 14)
-        rail_layout.setSpacing(12)
+        rail_layout.setContentsMargins(18, 20, 14, 16)
+        rail_layout.setSpacing(10)
 
         brand_row = QHBoxLayout()
         brand_row.setSpacing(10)
         logo = QLabel()
-        pixmap = logo_pixmap(24)
+        pixmap = logo_pixmap(26)
         if not pixmap.isNull():
             logo.setPixmap(pixmap)
-        logo.setFixedSize(24, 24)
+        logo.setFixedSize(26, 26)
         brand_row.addWidget(logo)
         brand_column = QVBoxLayout()
         brand_column.setSpacing(0)
         brand = QLabel("RepoPilot")
         brand.setObjectName("SettingsBrand")
         brand_column.addWidget(brand)
-        sub = QLabel("Workspace settings")
+        sub = QLabel("Settings")
         sub.setObjectName("SettingsBrandSub")
         brand_column.addWidget(sub)
         brand_row.addLayout(brand_column, 1)
         rail_layout.addLayout(brand_row)
+        rail_layout.addSpacing(4)
 
         self.search = QLineEdit()
         self.search.setObjectName("SettingsSearch")
-        self.search.setPlaceholderText("Find a setting")
+        self.search.setPlaceholderText("Search settings")
         self.search.setClearButtonEnabled(True)
         self.search.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.search.textChanged.connect(self._build_nav)
+        self.search.returnPressed.connect(self._focus_first_match)
         rail_layout.addWidget(self.search)
 
         self.nav = QListWidget()
         self.nav.setObjectName("SettingsNav")
         self.nav.setIconSize(QSize(18, 18))
-        self.nav.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.nav.setSpacing(1)
+        self.nav.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.nav.setSpacing(2)
+        self.nav.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
         self.nav.currentRowChanged.connect(self._page_changed)
         rail_layout.addWidget(self.nav, 1)
 
-        footer = QLabel("Everything here stays on this machine.\nKeys are stored in Credential Manager.")
+        footer = QLabel(
+            "Everything here stays on this machine.\nKeys are stored in Credential Manager."
+        )
         footer.setObjectName("SettingsFooter")
         footer.setWordWrap(True)
         rail_layout.addWidget(footer)
@@ -201,14 +285,17 @@ class SettingsWindow(QDialog):
         first_row = -1
         current_row = -1
         for group in GROUP_ORDER:
-            matches = [
-                item
-                for item in CATEGORIES
-                if item[0] == group and (not needle or needle in item[2].casefold() or needle in item[1])
-            ]
+            matches = []
+            for item in CATEGORIES:
+                if item[0] != group:
+                    continue
+                meta = CATEGORY_META.get(item[1], ("", "", ""))
+                haystack = f"{item[2]} {meta[1]} {meta[2]}".casefold()
+                if not needle or needle in haystack:
+                    matches.append(item)
             if not matches:
                 continue
-            header = QListWidgetItem(group)
+            header = QListWidgetItem(group.upper())
             header.setData(Qt.ItemDataRole.UserRole, "header")
             header.setFlags(Qt.ItemFlag.ItemIsEnabled)
             header.setSizeHint(QSize(0, 26))
@@ -223,12 +310,27 @@ class SettingsWindow(QDialog):
                     first_row = row
                 if key == current_key:
                     current_row = row
+        if first_row < 0 and needle:
+            empty = QListWidgetItem("No matching settings")
+            empty.setData(Qt.ItemDataRole.UserRole, "header")
+            empty.setFlags(Qt.ItemFlag.NoItemFlags)
+            empty.setSizeHint(QSize(0, 34))
+            self.nav.addItem(empty)
         target = current_row if current_row >= 0 else first_row
         if target >= 0:
             self.nav.setCurrentRow(target)
         self.nav.blockSignals(False)
 
     # -- navigation -------------------------------------------------------
+
+    def _focus_first_match(self) -> None:
+        row = self.nav.currentRow()
+        item = self.nav.item(row)
+        if item is None or item.data(Qt.ItemDataRole.UserRole) in (None, "header"):
+            return
+        self.nav.setCurrentRow(row)
+        self.nav.setFocus()
+        self._page_changed(row)
 
     def _row_for(self, key: str) -> int:
         for row in range(self.nav.count()):
@@ -257,24 +359,17 @@ class SettingsWindow(QDialog):
         self._reload(target_key)
 
     def _reload(self, key: str) -> None:
-        if key == "providers":
-            self.providers_page.reload()
-        elif key == "mcp":
-            self.mcp_page.reload()
-        elif key == "models":
-            self.models_page.reload()
-        elif key == "appearance":
-            self.appearance_page.reload()
-        elif key == "general":
-            self.general_page.reload()
-        elif key == "git":
-            self.git_page.reload_projects()
-        elif key == "projects":
-            self.projects_page.reload()
+        page = self.pages.get(key)
+        for name in ("reload", "reload_projects"):
+            method = getattr(page, name, None)
+            if callable(method):
+                method()
+                return
 
     def _refresh_context(self, key: str) -> None:
-        label = next((text for _, item_key, text, _ in CATEGORIES if item_key == key), "Settings")
-        self.current_crumb.setText(label)
+        meta = CATEGORY_META.get(key, ("Settings", "", ""))
+        self.current_crumb.setText(meta[0])
+        self.current_description.setText(meta[1])
         try:
             status = self.ctx.mcp.status()
             enabled = bool(status.get("enabled"))
@@ -295,6 +390,7 @@ class SettingsWindow(QDialog):
         self.context_dot.setStyleSheet(f"background-color: {color}; border-radius: 4px;")
 
     def show_category(self, key: str) -> None:
+        key = key if key in self.pages else DEFAULT_CATEGORY
         self._current_key = key
         if self.search.text():
             self.search.blockSignals(True)

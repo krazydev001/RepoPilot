@@ -157,6 +157,42 @@ def _database_file_lock(path: Path) -> Iterator[None]:
             handle.close()
 
 
+# Build sessions keep their own configuration so chat conversations are never
+# given agent/report/phase settings they do not use.
+BUILD_CONFIG_DDL = """
+CREATE TABLE IF NOT EXISTS build_configs (
+    conversation_id TEXT PRIMARY KEY,
+    planner_provider_id TEXT NOT NULL DEFAULT '',
+    planner_model TEXT NOT NULL DEFAULT '',
+    coding_agent TEXT NOT NULL DEFAULT '',
+    project_id TEXT,
+    generate_reports INTEGER NOT NULL DEFAULT 0,
+    report_frequency TEXT NOT NULL DEFAULT '',
+    customize_phases INTEGER NOT NULL DEFAULT 0,
+    phase_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL
+);
+"""
+
+# One row per build conversation: the complete plan, phase statuses, execution
+# history, file ledger, reports and checkpoint. Kept as JSON so the orchestration
+# engine can evolve without a migration for every new field.
+BUILD_SESSION_DDL = """
+CREATE TABLE IF NOT EXISTS build_sessions (
+    conversation_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'idle',
+    current_phase TEXT NOT NULL DEFAULT '',
+    state_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+);
+"""
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS providers (
     id TEXT PRIMARY KEY,
@@ -188,6 +224,7 @@ CREATE TABLE IF NOT EXISTS conversations (
     project_id TEXT,
     model_override TEXT NOT NULL DEFAULT '',
     mode TEXT NOT NULL DEFAULT 'manual',
+    workspace_mode TEXT NOT NULL DEFAULT 'chat',
     pinned INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -260,6 +297,7 @@ CREATE TABLE IF NOT EXISTS mcp_approvals (
 );
 CREATE INDEX IF NOT EXISTS idx_mcp_approvals_status ON mcp_approvals(status, created_at DESC);
 """
+SCHEMA += "\n" + BUILD_CONFIG_DDL + BUILD_SESSION_DDL
 
 # Bump when a migration block is added below. Existing databases are upgraded in
 # place; new databases get the current schema from SCHEMA above.
@@ -275,6 +313,8 @@ REQUIRED_TABLES = {
     "settings",
     "mcp_audit",
     "mcp_approvals",
+    "build_configs",
+    "build_sessions",
 }
 REQUIRED_COLUMNS = {
     "providers": {"id", "name", "kind", "config_json", "enabled"},
@@ -286,8 +326,17 @@ REQUIRED_COLUMNS = {
         "project_id",
         "model_override",
         "mode",
+        "workspace_mode",
         "created_at",
         "updated_at",
+    },
+    "build_configs": {
+        "conversation_id",
+        "planner_provider_id",
+        "planner_model",
+        "coding_agent",
+        "generate_reports",
+        "customize_phases",
     },
     "messages": {"id", "conversation_id", "role", "content", "meta_json"},
     "reviews": {"id", "project_id", "provider_id", "report_json", "created_at"},
@@ -295,6 +344,7 @@ REQUIRED_COLUMNS = {
     "settings": {"key", "value"},
     "mcp_audit": {"id", "tool", "status", "args_json", "created_at"},
     "mcp_approvals": {"id", "project_id", "command", "status", "expires_at"},
+    "build_sessions": {"conversation_id", "session_id", "status", "state_json"},
 }
 
 CONVERSATIONS_V4_DDL = """
@@ -536,6 +586,17 @@ def _migrate(connection: sqlite3.Connection, version: int) -> None:
     tables = _tables(connection)
     if "agents" in tables:
         connection.execute("DROP TABLE IF EXISTS agents")
+
+    # Chat and build sessions live side by side. Existing conversations are
+    # chat sessions; adding the column here keeps every legacy row intact.
+    if "conversations" in _tables(connection):
+        _add_columns(
+            connection,
+            "conversations",
+            {"workspace_mode": "TEXT NOT NULL DEFAULT 'chat'"},
+        )
+    _execute_script(connection, BUILD_CONFIG_DDL)
+    _execute_script(connection, BUILD_SESSION_DDL)
 
     if version < SCHEMA_VERSION:
         connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -918,20 +979,30 @@ class Database:
         provider_id: str | None = None,
         project_id: str | None = None,
         mode: str = "manual",
+        workspace_mode: str = "chat",
     ) -> dict[str, Any]:
         conversation_id = new_id("conv-")
         stamp = now_iso()
         self.execute(
             """INSERT INTO conversations
-            (id, title, provider_id, project_id, mode, pinned, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, 0, ?, ?)""",
-            (conversation_id, title, provider_id, project_id, mode, stamp, stamp),
+            (id, title, provider_id, project_id, mode, workspace_mode, pinned, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)""",
+            (
+                conversation_id,
+                title,
+                provider_id,
+                project_id,
+                mode,
+                workspace_mode if workspace_mode in {"chat", "build"} else "chat",
+                stamp,
+                stamp,
+            ),
         )
         return self.get_conversation(conversation_id)  # type: ignore[return-value]
 
     def update_conversation(self, conversation_id: str, data: dict[str, Any]) -> dict[str, Any] | None:
         values: dict[str, Any] = {}
-        for key in ("title", "provider_id", "project_id", "model_override", "mode"):
+        for key in ("title", "provider_id", "project_id", "model_override", "mode", "workspace_mode"):
             if key in data:
                 values[key] = data[key]
         if "pinned" in data and data["pinned"] is not None:
@@ -948,6 +1019,105 @@ class Database:
 
     def delete_conversation(self, conversation_id: str) -> None:
         self.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
+
+    # -- build session configuration ------------------------------------
+
+    def get_build_config(self, conversation_id: str) -> dict[str, Any] | None:
+        row = self.query_one(
+            "SELECT * FROM build_configs WHERE conversation_id = ?", (conversation_id,)
+        )
+        if not row:
+            return None
+        row["generate_reports"] = bool(row["generate_reports"])
+        row["customize_phases"] = bool(row["customize_phases"])
+        return row
+
+    def save_build_config(self, conversation_id: str, config: dict[str, Any]) -> dict[str, Any]:
+        """Insert or replace the configuration belonging to one build session."""
+
+        stamp = now_iso()
+        self.execute(
+            """INSERT INTO build_configs (
+                conversation_id, planner_provider_id, planner_model, coding_agent,
+                project_id, generate_reports, report_frequency, customize_phases,
+                phase_count, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(conversation_id) DO UPDATE SET
+                planner_provider_id = excluded.planner_provider_id,
+                planner_model = excluded.planner_model,
+                coding_agent = excluded.coding_agent,
+                project_id = excluded.project_id,
+                generate_reports = excluded.generate_reports,
+                report_frequency = excluded.report_frequency,
+                customize_phases = excluded.customize_phases,
+                phase_count = excluded.phase_count,
+                updated_at = excluded.updated_at""",
+            (
+                conversation_id,
+                str(config.get("planner_provider_id") or ""),
+                str(config.get("planner_model") or ""),
+                str(config.get("coding_agent") or ""),
+                config.get("project_id") or None,
+                int(bool(config.get("generate_reports"))),
+                str(config.get("report_frequency") or ""),
+                int(bool(config.get("customize_phases"))),
+                int(config.get("phase_count") or 0),
+                stamp,
+                stamp,
+            ),
+        )
+        return self.get_build_config(conversation_id)  # type: ignore[return-value]
+
+    # -- build sessions --------------------------------------------------
+
+    def get_build_session(self, conversation_id: str) -> dict[str, Any] | None:
+        """Return the persisted orchestration state for one build conversation."""
+
+        row = self.query_one(
+            "SELECT * FROM build_sessions WHERE conversation_id = ?", (conversation_id,)
+        )
+        if not row:
+            return None
+        state = _load(row.pop("state_json", "{}"), {})
+        if not isinstance(state, dict):
+            state = {}
+        state.setdefault("session_id", row.get("session_id") or "")
+        state.setdefault("status", row.get("status") or "idle")
+        state.setdefault("conversation_id", conversation_id)
+        row["state"] = state
+        return row
+
+    def save_build_session(self, conversation_id: str, state: dict[str, Any]) -> dict[str, Any]:
+        """Insert or replace a build session, keeping its checkpoint current."""
+
+        stamp = now_iso()
+        payload = dict(state or {})
+        payload["conversation_id"] = conversation_id
+        self.execute(
+            """INSERT INTO build_sessions
+            (conversation_id, session_id, status, current_phase, state_json,
+             created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(conversation_id) DO UPDATE SET
+                session_id = excluded.session_id,
+                status = excluded.status,
+                current_phase = excluded.current_phase,
+                state_json = excluded.state_json,
+                updated_at = excluded.updated_at""",
+            (
+                conversation_id,
+                str(payload.get("session_id") or ""),
+                str(payload.get("status") or "idle"),
+                str(payload.get("current_phase") or ""),
+                _json(payload),
+                str(payload.get("created_at") or stamp),
+                stamp,
+            ),
+        )
+        return self.get_build_session(conversation_id)  # type: ignore[return-value]
+
+    def delete_build_session(self, conversation_id: str) -> None:
+        self.execute("DELETE FROM build_sessions WHERE conversation_id = ?", (conversation_id,))
 
     # -- messages --------------------------------------------------------
 

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import QPointF, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QRadialGradient
+from PySide6.QtCore import QTimer, Qt, Signal
+from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -27,7 +27,7 @@ from repopilot.defaults import (
 )
 from repopilot.providers.registry import key_is_optional
 
-from . import theme
+from . import effects, motion, theme
 from .attachments import AttachmentError, read_attachment
 from .chat_view import ChatView, MessageWidget
 from .chat_worker import ChatWorker
@@ -37,6 +37,7 @@ from .icons import icon
 from .models import cached_models, discover_models
 from .widgets import muted, toast_message
 from .workers import AsyncTask
+from .workspace_switch import WorkspaceSwitch
 
 
 def _clamp(text: str, limit: int = 34) -> str:
@@ -58,18 +59,18 @@ class ChatPage(QWidget):
     folder_scan_requested = Signal(str)
     attach_folder_requested = Signal()
     browse_files_requested = Signal(str)
-    review_requested = Signal(str)
-    testing_requested = Signal(str)
     rescan_requested = Signal(str)
     rename_requested = Signal()
     delete_requested = Signal()
     mode_changed = Signal(str)
+    workspace_mode_changed = Signal(str)
     activity_changed = Signal(str, str)
 
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.ctx = ctx
-        self._glow = str(ctx.setting("background_glow", "true")).strip().lower() != "false"
+        self._glow = effects.ambient_enabled()
+        self._ambient = effects.AmbientBackground(self)
         self.conversation_id: str | None = None
         self.project_id = ""
         self._worker: ChatWorker | None = None
@@ -92,8 +93,8 @@ class ChatPage(QWidget):
         header = QWidget()
         header.setObjectName("ChatHeader")
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(28, 16, 22, 14)
-        header_layout.setSpacing(10)
+        header_layout.setContentsMargins(24, 14, 20, 12)
+        header_layout.setSpacing(8)
 
         title_column = QVBoxLayout()
         title_column.setSpacing(2)
@@ -105,12 +106,18 @@ class ChatPage(QWidget):
             f" text-align: left; font-size: 13pt; font-weight: 600; color: {theme.TEXT}; }}"
         )
         self.title_label.setEnabled(True)
+        self.title_label.setMinimumWidth(0)
+        self.title_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.title_label.clicked.connect(self._open_conversation_menu)
         title_column.addWidget(self.title_label)
         self.meta_label = muted("Review proposed changes", wrap=False)
         self.meta_label.setStyleSheet(f"font-size: 9pt; color: {theme.MUTED};")
         title_column.addWidget(self.meta_label)
         header_layout.addLayout(title_column, 1)
+
+        self.workspace_switch = WorkspaceSwitch()
+        self.workspace_switch.mode_changed.connect(self._workspace_selected)
+        header_layout.addWidget(self.workspace_switch)
 
         self.project_button = QPushButton("No project")
         self.project_button.setProperty("variant", "ghost")
@@ -121,7 +128,9 @@ class ChatPage(QWidget):
         )
         self.project_button.setIcon(icon("folder", theme.MUTED, 15))
         self.project_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.project_button.setMaximumWidth(240)
+        self.project_button.setMaximumWidth(180)
+        self.project_button.setMinimumWidth(0)
+        self.project_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.project_button.setToolTip("Project context")
         self.project_button.clicked.connect(self._open_project_menu)
         header_layout.addWidget(self.project_button)
@@ -135,7 +144,9 @@ class ChatPage(QWidget):
         )
         self.model_button.setIcon(icon("layers", theme.accent(), 15))
         self.model_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.model_button.setMaximumWidth(330)
+        self.model_button.setMaximumWidth(240)
+        self.model_button.setMinimumWidth(0)
+        self.model_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.model_button.setToolTip("Active provider and model")
         self.model_button.clicked.connect(self._open_model_menu)
         header_layout.addWidget(self.model_button)
@@ -155,9 +166,8 @@ class ChatPage(QWidget):
         composer_holder.setStyleSheet("QWidget#ComposerHolder { background: transparent; }")
         composer_holder.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         holder_layout = QHBoxLayout(composer_holder)
-        holder_layout.setContentsMargins(32, 4, 32, 58)
+        holder_layout.setContentsMargins(24, 8, 24, 24)
         holder_layout.setSpacing(0)
-        holder_layout.addStretch(1)
         self.composer = Composer(self)
         self.composer.setMaximumWidth(720)
         self.composer.setMinimumWidth(320)
@@ -169,8 +179,9 @@ class ChatPage(QWidget):
         self.composer.model_changed.connect(self._model_changed)
         self.composer.mode_changed.connect(self._mode_from_composer)
         self.composer.refresh_models_requested.connect(self.refresh_models_async)
-        holder_layout.addWidget(self.composer, 4)
-        holder_layout.addStretch(1)
+        self.composer.model_requested.connect(self._open_model_menu)
+        holder_layout.addWidget(self.composer)
+        holder_layout.setAlignment(self.composer, Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(composer_holder, 0)
 
         self.refresh_models()
@@ -181,31 +192,28 @@ class ChatPage(QWidget):
     # -- backdrop ---------------------------------------------------------
 
     def paintEvent(self, event) -> None:  # noqa: ANN001 - Qt event
-        """Near-black canvas with an optional soft violet glow."""
+        """Near-black canvas with the shared, optional ambient lighting."""
 
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor(theme.BACKGROUND))
-        if self._glow:
-            glow = QRadialGradient(
-                QPointF(self.width() * 0.62, -60), max(self.width(), 900) * 0.9
-            )
-            glow.setColorAt(0.0, QColor(124, 92, 246, 30))
-            glow.setColorAt(0.55, QColor(124, 92, 246, 8))
-            glow.setColorAt(1.0, QColor(theme.BACKGROUND))
-            painter.fillRect(self.rect(), glow)
-            hero = QRadialGradient(
-                QPointF(self.width() * 0.5, self.height() * 0.34),
-                max(320, self.width() * 0.34),
-            )
-            hero.setColorAt(0.0, QColor(109, 74, 255, 22))
-            hero.setColorAt(1.0, QColor(theme.BACKGROUND))
-            painter.fillRect(self.rect(), hero)
+        effects.paint_ambient(
+            self,
+            painter,
+            self._ambient.phase,
+            enabled=self._glow,
+        )
         painter.end()
 
     def refresh_appearance(self) -> None:
         """Re-read appearance settings that are painted rather than styled."""
 
-        self._glow = str(self.ctx.setting("background_glow", "true")).strip().lower() != "false"
+        self._glow = (
+            self.ctx.setting(
+                "ambient_effects", self.ctx.setting("background_glow", "true")
+            ).strip().lower()
+            != "false"
+        )
+        effects.set_ambient_enabled(self._glow)
+        self._ambient.refresh()
         self.update()
 
     def refresh_theme(self) -> None:
@@ -231,6 +239,7 @@ class ChatPage(QWidget):
         composer = getattr(self, "composer", None)
         if composer is not None:
             composer.refresh_theme()
+        self.workspace_switch.refresh_theme()
         self.transcript.refresh_theme()
         self.update()
 
@@ -353,8 +362,10 @@ class ChatPage(QWidget):
         if not provider:
             self.model_button.setText("No provider")
             self.model_button.setToolTip("Connect a provider in Settings → AI Providers")
+            self.composer.set_model_label("No provider")
             return
         status = self._provider_status(provider)
+        self.composer.set_model_label(f"{provider['name']} · {model or 'no model'}")
         self.model_button.setText(_clamp(f"{provider['name']} · {model or 'no model'}", 42))
         self.model_button.setToolTip(
             f"Provider: {provider['name']}\nModel: {model or 'none'}\nStatus: {status}\n"
@@ -493,8 +504,6 @@ class ChatPage(QWidget):
                 action.setEnabled(False)
             menu.addSeparator()
             browse = menu.addAction("Browse files…")
-            review = menu.addAction("Review project")
-            tests = menu.addAction("Test project")
             refresh = menu.addAction("Refresh project index")
             menu.addSeparator()
             detach = menu.addAction("Detach project")
@@ -503,10 +512,6 @@ class ChatPage(QWidget):
             )
             if chosen is browse:
                 self.browse_files_requested.emit(self.project_id)
-            elif chosen is review:
-                self.review_requested.emit(self.project_id)
-            elif chosen is tests:
-                self.testing_requested.emit(self.project_id)
             elif chosen is refresh:
                 self.rescan_requested.emit(self.project_id)
             elif chosen is detach:
@@ -546,6 +551,12 @@ class ChatPage(QWidget):
 
     def _mode_from_composer(self, mode: str) -> None:
         self.apply_mode(mode, announce=True)
+
+    def set_workspace_mode(self, mode: str, announce: bool = False) -> None:
+        self.workspace_switch.set_mode(mode, announce=announce)
+
+    def _workspace_selected(self, mode: str) -> None:
+        self.workspace_mode_changed.emit(mode)
 
     def _emit_activity(self, state: str, detail: str) -> None:
         if state == self._activity_state and detail == getattr(self, "_activity_detail", ""):
@@ -887,16 +898,6 @@ class ChatPage(QWidget):
     # -- welcome suggestions ---------------------------------------------
 
     def _suggestion(self, kind: str) -> None:
-        if kind in {"review", "tests"} and not self.project_id:
-            toast_message(self, "Attach a project first — it takes one click in Projects.")
-            self.open_page_requested.emit("projects")
-            return
-        if kind == "review" and self.project_id:
-            self.review_requested.emit(self.project_id)
-            return
-        if kind == "tests" and self.project_id:
-            self.testing_requested.emit(self.project_id)
-            return
         if kind in {"bugs", "explain"} and not self.project_id:
             toast_message(self, "Attach a project so RepoPilot can read the code.")
             self.open_page_requested.emit("projects")
@@ -915,7 +916,9 @@ class ChatPage(QWidget):
                 "code and propose a small implementation plan."
             ),
         }
-        self.send(prompts.get(kind, kind))
+        prompt = prompts.get(kind)
+        if prompt:
+            self.send(prompt)
 
     # -- attachments -----------------------------------------------------
 

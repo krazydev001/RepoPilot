@@ -369,6 +369,10 @@ class GitPanel(QWidget):
 
     # -- history ---------------------------------------------------------
 
+    def shutdown(self) -> None:
+        if self._task is not None and self._task.isRunning():
+            self._task.wait(2000)
+
     def _show_commit(self, item: QTreeWidgetItem, _column: int) -> None:
         sha = item.data(0, Qt.ItemDataRole.UserRole)
         if not sha:

@@ -47,7 +47,7 @@ class ModelsPage(QWidget):
             muted(
                 "Models come from each provider's own models endpoint. Discovery calls that "
                 "endpoint once and caches the list locally; choose one provider/model pair "
-                "to use across chat and review.",
+                "to use across chat and builds.",
                 wrap=True,
             )
         )

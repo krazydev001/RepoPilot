@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, Property
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QFrame,
     QLabel,
     QMessageBox,
     QPushButton,
     QSizePolicy,
+    QToolTip,
     QWidget,
 )
 
-from . import theme
+from . import effects, motion, theme
 from .icons import icon
 from .motion import PressFeedbackButton
 
@@ -43,8 +46,77 @@ def badge(text: str) -> QLabel:
     return widget
 
 
+class ToggleSwitch(QAbstractButton):
+    """A small painted switch for on/off preferences."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedSize(40, 22)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._progress = 0.0
+        self.toggled.connect(self._animate_toggle)
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
+        return QSize(40, 22)
+
+    def _get_progress(self) -> float:
+        return self._progress
+
+    def _set_progress(self, value: float) -> None:
+        self._progress = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    toggleProgress = Property(float, _get_progress, _set_progress)
+
+    def _animate_toggle(self, checked: bool) -> None:
+        target = 1.0 if checked else 0.0
+        if not motion.animations_enabled():
+            self._set_progress(target)
+            return
+        previous = self.property("toggleAnimation")
+        if isinstance(previous, QPropertyAnimation):
+            previous.stop()
+        animation = QPropertyAnimation(self, b"toggleProgress", self)
+        animation.setDuration(motion.duration(motion.FAST))
+        animation.setStartValue(self._progress)
+        animation.setEndValue(target)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        animation.finished.connect(
+            lambda: self.setProperty("toggleAnimation", None)
+            if self.property("toggleAnimation") is animation
+            else None
+        )
+        self.setProperty("toggleAnimation", animation)
+        animation.start()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802, ANN001 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if not self.isEnabled():
+            track_color = theme.DISABLED_BORDER
+            knob_color = theme.DISABLED_TEXT
+        else:
+            track_color = theme.mix(
+                theme.BORDER_STRONG, theme.ACCENT, self._progress
+            )
+            knob_color = theme.mix(theme.TEXT_SOFT, "#FFFFFF", self._progress)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(track_color))
+        painter.drawRoundedRect(QRectF(0, 2, 40, 18), 9, 9)
+        painter.setBrush(QColor(knob_color))
+        knob_x = 2.0 + 20.0 * self._progress
+        painter.drawEllipse(QRectF(knob_x, 4, 14, 14))
+        if self.hasFocus():
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(theme.ACCENT), 1))
+            painter.drawRoundedRect(QRectF(0.5, 0.5, 39, 21), 10, 10)
+        painter.end()
+
+
 def primary_button(text: str, icon_name: str = "", icon_color: str = "#FFFFFF") -> QPushButton:
-    button = QPushButton(text)
+    button = PressFeedbackButton(text)
     button.setProperty("variant", "primary")
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     if icon_name:
@@ -54,7 +126,7 @@ def primary_button(text: str, icon_name: str = "", icon_color: str = "#FFFFFF") 
 
 
 def ghost_button(text: str, icon_name: str = "") -> QPushButton:
-    button = QPushButton(text)
+    button = PressFeedbackButton(text)
     button.setProperty("variant", "ghost")
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     if icon_name:
@@ -64,14 +136,14 @@ def ghost_button(text: str, icon_name: str = "") -> QPushButton:
 
 
 def danger_button(text: str) -> QPushButton:
-    button = QPushButton(text)
+    button = PressFeedbackButton(text)
     button.setProperty("variant", "danger")
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     return button
 
 
 def nav_button(text: str, icon_name: str = "") -> QPushButton:
-    button = QPushButton(text)
+    button = PressFeedbackButton(text)
     button.setProperty("variant", "nav")
     button.setCheckable(True)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -89,7 +161,7 @@ def icon_button(
     size: int = 18,
     button_size: int = 30,
 ) -> QPushButton:
-    button = QPushButton()
+    button = PressFeedbackButton()
     button.setProperty("variant", "icon")
     button.setIcon(icon(icon_name, color or theme.MUTED, size))
     button.setIconSize(QSize(size, size))
@@ -119,7 +191,7 @@ def round_button(
 
 
 def suggestion_button(text: str, icon_name: str = "") -> QPushButton:
-    button = QPushButton(text)
+    button = PressFeedbackButton(text)
     button.setProperty("variant", "suggestion")
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     if icon_name:
@@ -180,10 +252,22 @@ def confirm(
 
 
 def toast_message(parent: QWidget, text: str) -> None:
+    """Show brief feedback in a lightweight animated toast."""
+
     window = parent.window()
+    if window is not None and window.isVisible():
+        effects.show_toast(window, text)
+        return
     status = getattr(window, "statusBar", None)
-    if callable(status):
+    if callable(status) and status().isVisible():
         status().showMessage(text, 6000)
+        return
+    QToolTip.showText(
+        parent.mapToGlobal(parent.rect().bottomRight()),
+        text,
+        parent,
+        msecShowTime=5000,
+    )
 
 
 def selected_icon(button: QPushButton, checked: bool) -> None:

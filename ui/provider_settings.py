@@ -124,7 +124,7 @@ class ProviderSettingsPage(QWidget):
         self.default_model_combo.setPlaceholderText("Provider default model")
         form.addRow("Default model", self.default_model_combo)
 
-        self.enabled_check = QCheckBox("Enabled (available for chat and review)")
+        self.enabled_check = QCheckBox("Enabled for chat and builds")
         form.addRow("Status", self.enabled_check)
 
         key_row = QWidget()
@@ -352,7 +352,7 @@ class ProviderSettingsPage(QWidget):
             self,
             "Remove API key",
             f"Remove the saved key for {self._provider['name']}? "
-            "Chat and model-assisted review will need a new key before they can use it.",
+            "Chat and builds will need a new key before they can use this provider.",
             "Remove key",
             danger=True,
         ):

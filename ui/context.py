@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from repopilot.build import BuildService
 from repopilot.chat import ChatService
 from repopilot.config import CONTEXT_CHARS, DB_PATH
 from repopilot.db import Database
@@ -27,6 +28,7 @@ class AppContext:
     chat: ChatService
     test_runner: TestRunner
     mcp: MCPManager
+    build: BuildService
     models: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     active_project_id: str | None = None
 
@@ -85,4 +87,4 @@ def build_context(db_path=DB_PATH) -> AppContext:
     chat = ChatService(db, secrets, context_engine)
     tests = TestRunner(db)
     mcp = MCPManager(db)
-    return AppContext(db, secrets, context_engine, indexer, chat, tests, mcp=mcp)
+    return AppContext(db, secrets, context_engine, indexer, chat, tests, mcp, BuildService(db))

@@ -2,8 +2,8 @@
 
 A native Windows desktop AI coding workspace. RepoPilot attaches real project
 folders, indexes them locally, and sends only the files that matter to the model
-you choose. Chat, code review, test runs, Git operations and conversation history
-all live in one PySide6 application.
+you choose. Chat, builds, project browsing, test runs, Git operations and
+conversation history all live in one PySide6 application.
 
 RepoPilot is local-first: the database, project index and conversations stay on
 your machine, and provider API keys live in the **Windows Credential Manager** —
@@ -32,7 +32,7 @@ and in a single settings window, not on the chat screen.
 | Secrets | `keyring` → Windows Credential Manager |
 | Git | GitPython, with Git CLI for a few operations |
 | Syntax highlighting | Pygments (chat) and a Qt highlighter (file viewer) |
-| Background work | QThread workers for every network call, scan, review and test run |
+| Background work | QThread workers for every network call, scan, test run and file listing |
 | MCP | Official Python MCP SDK (`mcp`), STDIO and loopback Streamable HTTP |
 
 There is no browser, no web server and no JavaScript frontend.
@@ -106,6 +106,17 @@ The same action is in Settings → General → Storage → *Create database*.
   prepares a reviewable fix, and Autonomous produces a complete fix plan with
   verification steps. Each mode changes the visual identity, description,
   placeholder and system prompt; task intent is expressed only through modes.
+- **Build**: a saved build session selects a planner API/model, a coding agent,
+  a project, report preferences and a custom or automatic phase count. The
+  planner analyses the real project context and returns a phase plan; RepoPilot
+  generates one execution prompt per phase, inspects the selected MCP connector's
+  actual tools, executes the phase through that agent's prompt tool when it has
+  one (otherwise through RepoPilot's model-backed workspace executor), applies
+  the returned changes through a validated path-confined adapter, reads them back,
+  runs the project's detected tests, asks the planner to judge the evidence, and
+  retries or blocks on failure. Live progress, phase details, file ledger,
+  verification, logs, reports, pause/resume/stop and retry are all driven by real
+  session state, and a session resumes from its last verified checkpoint.
 - **Providers**: Anthropic Claude, OpenAI/Codex-style model IDs, Google Gemini,
   DeepSeek, OpenRouter, NVIDIA NIM, Groq, Mistral, xAI, Ollama and custom
   OpenAI-compatible endpoints. Add, replace and remove keys; enable or disable a
@@ -116,11 +127,18 @@ The same action is in Settings → General → Storage → *Create database*.
   architecture summary, file search, relevance-ranked context selection and
   line-window code chunking around matching regions within a character budget.
   The whole project is never sent blindly.
-- **Code review**: deterministic static analysis (security, error handling,
-  maintainability, hardcoded secrets) plus optional model review grounded in real
-  file excerpts. Findings carry severity, category, file, line, explanation,
-  impact, suggested fix and a confirmed/possible confidence marker. Reports are
-  stored and exportable as Markdown.
+- **Project workspace**: clicking an attached project opens a dedicated,
+  repository-style page with its real folder and file listing, recent changes,
+  README description and detected metadata. The right-hand information panel
+  shows location, language, frameworks, file and folder counts, size, Git branch,
+  latest commit and working-tree state, and hides anything that cannot be
+  detected. It can be collapsed. Project actions open the folder, open a terminal,
+  refresh the index, start a chat or a build, or remove the project from
+  RepoPilot — removal never touches files on disk. Missing folders are reported
+  explicitly instead of showing stale content.
+- **Static analysis (MCP)**: the deterministic review engine (security, error
+  handling, maintainability, hardcoded secrets) remains available to MCP clients
+  as read-only tools; RepoPilot's own navigation no longer has a Reviews page.
 - **Tests**: framework detection (pytest, unittest, npm/pnpm/yarn/bun, Maven,
   Gradle, Cargo, Go, dotnet, CTest, Make, Rake/RSpec, PHPUnit, Composer), explicit
   approval of the exact command, live output capture, parsed counts, stop, timeout,
@@ -145,16 +163,18 @@ The same action is in Settings → General → Storage → *Create database*.
   Apps** registers your own MCP clients with per-application bearer tokens (shown
   once, hashed at rest, revocable), loopback-only HTTP, generated Python and C#
   client examples, and connection status. See [docs/MCP.md](docs/MCP.md).
-- **Settings**: one window with searchable, grouped navigation and a live MCP
-  status bar. Categories: AI Providers, Models (cached catalogue and provider
-  default), MCP Server (server controls, detected CLI path, tools, auto-available
-  projects, one-click connect prompts copied for every provider, test approvals,
-  client configuration and audit log), Git Integration
-  (repository diagnostics), Projects (attach, rename, rescan, remove), Appearance
-  (light or dark, six accents, text size, background glow, reduced motion, sidebar
-  start state) and General (context budget, review file limit, test timeout,
-  ignored folders and files, default mode, storage diagnostics and database
-  creation).
+- **Settings**: one desktop window with a grouped, searchable rail, a context
+  header describing the current category, and focused pages. Categories:
+  General (default mode, re-indexing, context budget), Appearance (light or dark,
+  six accents, text size, background glow, reduced motion, sidebar start state),
+  Providers (connections, masked keys, tests), Models (cached catalogue and
+  provider default), MCP & Agents (server controls, detected CLI path, tools,
+  approvals, client configuration and audit log), Projects (attach, rename,
+  rescan, remove), Git (repository diagnostics), Storage & Data (database
+  location, stored counts and safe database creation), Advanced (ignored entries
+  and test timeout) and About RepoPilot (real versions and diagnostics).
+  Destructive actions (database creation, removing a provider or project) ask for
+  confirmation first; changes are saved to the local database.
 
 ## Architecture
 
@@ -167,9 +187,15 @@ RepoPilot/
 ├── src/repopilot/
 │   ├── config.py             # paths and limits
 │   ├── db.py                 # SQLite schema, migrations, repositories
+│   ├── build.py              # build configuration and persistence boundary
+│   ├── build_engine.py       # plan → prompt → execute → verify → report loop
+│   ├── build_plan.py         # plan schema, phase state, report fallbacks
+│   ├── build_agent.py        # MCP agent capabilities and execution channels
+│   ├── build_prompts.py      # planner, executor and verifier prompt contracts
+│   ├── workspace.py          # validated, path-confined project file operations
 │   ├── defaults.py           # providers, modes, prompts and report contract
 │   ├── chat.py               # chat orchestration → structured stream events
-│   ├── review.py             # static + model review engine
+│   ├── review.py             # static review engine used by MCP tools
 │   ├── testing.py            # framework detection, permission-gated runner
 │   ├── secrets_store.py      # Windows Credential Manager access
 │   ├── permissions.py        # permission gate
@@ -186,20 +212,21 @@ RepoPilot/
 │   ├── composer.py           # rounded composer and mode-aware placeholder
 │   ├── mode_selector.py      # Research / Manual / Autonomous segmented control
 │   ├── motion.py             # reduced-motion-aware Qt animations
-│   ├── settings_window.py    # one settings window, category navigation
+│   ├── settings_window.py    # categorized settings workspace and search
 │   ├── provider_settings.py
 │   ├── models_page.py        # cached models and provider default
-│   ├── appearance_page.py    # accent and text size
+│   ├── appearance_page.py    # theme, accent, type and motion
 │   ├── git_settings_page.py  # repository diagnostics
 │   ├── project_settings_page.py
-│   ├── project_panel.py      # projects overview and Git
+│   ├── project_panel.py      # attached projects list
+│   ├── project_details.py    # repository-style project workspace
 │   ├── file_browser.py       # searchable files dialog
-│   ├── tool_pages.py         # standalone Reviews and Testing pages
-│   ├── review_report.py      # compact findings and expandable detail panel
-│   ├── test_dashboard.py
 │   ├── git_panel.py
 │   ├── file_viewer.py
 │   ├── settings_page.py      # general settings
+│   ├── advanced_page.py      # scanning ignores and test timeout
+│   ├── storage_page.py       # database location and maintenance
+│   ├── about_page.py         # versions and diagnostics
 │   ├── icons.py              # Lucide-style SVG icon set
 │   ├── theme.py              # light and dark palettes, typography, accents, stylesheet
 │   ├── markdown.py           # Markdown → Qt rich text
@@ -264,13 +291,20 @@ The windowed build is written to `dist\RepoPilot\RepoPilot.exe`. It bundles the
 - Real provider calls require your own API keys and network access (except local
   Ollama). Model discovery depends on each provider exposing a models endpoint;
   otherwise type the model ID in the composer or Settings → Models.
-- The app does not install project dependencies and does not modify your files;
-  code changes are proposed in chat, not applied automatically.
+- The app does not install project dependencies. Chat, modes and project browsing
+  never modify files; a Build session writes only inside the selected project,
+  only after you confirm **Start build**, and validates every change before
+  applying it. Build runs the project's own detected test command during
+  verification.
+- RepoPilot's built-in MCP server exposes no prompt tool, so a built-in connector
+  cannot be driven as a coding agent. RepoPilot reports that honestly and uses its
+  model-backed workspace executor for those builds; a connector that really
+  exposes a prompt/agent tool is used directly.
 - QScintilla is a PyQt binding and is not compatible with PySide6, so the code
   viewer uses `QPlainTextEdit` with a Qt syntax highlighter and chat code blocks use
   Pygments.
-- Review and test runs are single-flight per panel; starting a new run while one is
-  active is blocked.
+- Test runs are single-flight per panel; starting a new run while one is active
+  is blocked.
 
 ## License
 

@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 
 from PySide6.QtCore import QSize, QTimer, Qt, Signal
-from PySide6.QtGui import QDesktopServices, QFont
+from PySide6.QtGui import QDesktopServices, QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -25,6 +25,34 @@ from . import motion, theme
 from .markdown import render_markdown
 from .icons import icon
 from .widgets import icon_button, muted, suggestion_button
+
+
+class _ElidedLabel(QLabel):
+    """Metadata label that shrinks with the header instead of colliding."""
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self._full_text = text
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setToolTip(text)
+        self._elide()
+
+    def setText(self, text: str) -> None:  # noqa: N802 - Qt API
+        self._full_text = text
+        self.setToolTip(text)
+        self._elide()
+
+    def resizeEvent(self, event) -> None:  # noqa: ANN001 - Qt event
+        super().resizeEvent(event)
+        self._elide()
+
+    def _elide(self) -> None:
+        metrics = QFontMetrics(self.font())
+        QLabel.setText(
+            self,
+            metrics.elidedText(self._full_text, Qt.TextElideMode.ElideRight, max(24, self.width())),
+        )
 
 
 class MarkdownView(QTextBrowser):
@@ -158,9 +186,10 @@ class MessageWidget(QWidget):
         meta = message.get("meta") or {}
         error = meta.get("error") if isinstance(meta.get("error"), dict) else None
         self._content = str(message.get("content") or "")
+        self._entered = False
+        self._had_content = bool(self._content)
         self.setObjectName("MessageWidget")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
-        motion.fade_in(self, motion.FAST)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -208,7 +237,11 @@ class MessageWidget(QWidget):
             self.retry_button.hide()
             actions.addWidget(self.retry_button)
             self.regenerate_button = icon_button("refresh", "Regenerate", button_size=26)
+            self.regenerate_button.clicked.connect(
+                lambda: self.regenerate_requested.emit(self.message_id)
+            )
             self.regenerate_button.hide()
+            actions.addWidget(self.regenerate_button)
         else:
             self.setMaximumWidth(780)
             header = QHBoxLayout()
@@ -225,26 +258,28 @@ class MessageWidget(QWidget):
             )
             header.addWidget(avatar)
 
-            name_label = QLabel(provider_name)
+            name_label = _ElidedLabel(provider_name)
             name_font = QFont("Segoe UI", 9)
             name_font.setWeight(QFont.Weight.DemiBold)
             name_label.setFont(name_font)
-            header.addWidget(name_label)
+            name_label._elide()
+            header.addWidget(name_label, 1)
             self.activity_label = QLabel()
             self.activity_label.setObjectName("ActivityChip")
             self.activity_label.setVisible(False)
             header.addWidget(self.activity_label)
             if meta.get("model"):
-                model_label = muted(str(meta["model"]), wrap=False)
+                model_label = _ElidedLabel(str(meta["model"]))
                 model_label.setStyleSheet(f"font-size: 8pt; color: {theme.FAINT};")
-                header.addWidget(model_label)
-            stamp = QLabel(_format_time(message))
+                model_label._elide()
+                header.addWidget(model_label, 1)
+            stamp = _ElidedLabel(_format_time(message))
             stamp.setStyleSheet(f"font-size: 8pt; color: {theme.FAINT};")
             header.addWidget(stamp)
             if meta.get("context_files"):
                 files = meta["context_files"]
-                context = muted(
-                    f"{len(files)} file{'s' if len(files) != 1 else ''}", wrap=False
+                context = _ElidedLabel(
+                    f"{len(files)} file{'s' if len(files) != 1 else ''}"
                 )
                 context.setStyleSheet(f"font-size: 8pt; color: {theme.FAINT};")
                 context.setToolTip("\n".join(str(item.get("path")) for item in files[:40]))
@@ -299,14 +334,26 @@ class MessageWidget(QWidget):
         metrics = self.view.fontMetrics()
         lines = (self._content or "").splitlines() or [""]
         widest = max(metrics.horizontalAdvance(line) for line in lines)
-        width = max(240, min(640, widest + 46))
-        self.bubble.setFixedWidth(width)
-        self.setFixedWidth(width)
+        available = max(240, min(720, self.parentWidget().width() if self.parentWidget() else 720))
+        width = max(240, min(available, widest + 46))
+        self.bubble.setMaximumWidth(width)
+        self.setMaximumWidth(width)
         # Fit synchronously so the bubble never paints at its pre-wrap height.
         inner = max(120, width - 32)
         self.view.document().setTextWidth(inner)
         height = int(self.view.document().size().height()) + 4
         self.view.setFixedHeight(min(max(22, height), MarkdownView.MAX_HEIGHT))
+
+    def showEvent(self, event) -> None:  # noqa: ANN001 - Qt event
+        super().showEvent(event)
+        if not self._entered:
+            self._entered = True
+            motion.fade_slide_in(self, offset=6, base_duration=motion.NORMAL)
+
+    def resizeEvent(self, event) -> None:  # noqa: ANN001 - Qt event
+        super().resizeEvent(event)
+        if self.role == "user":
+            self._fit_user_bubble()
 
     @staticmethod
     def _initial(name: str) -> str:
@@ -329,7 +376,11 @@ class MessageWidget(QWidget):
 
     def set_content(self, text: str, streaming: bool = False) -> None:
         self._content = text
+        first_content = bool(text) and not self._had_content
+        self._had_content = self._had_content or bool(text)
         self.view.set_markdown(text if text else ("…" if streaming else ""))
+        if first_content:
+            motion.fade_in(self.view, motion.FAST)
         if self.role == "user":
             self._fit_user_bubble()
         if hasattr(self, "stream_label"):
@@ -362,6 +413,8 @@ class MessageWidget(QWidget):
         self.error_label.setText(f"Error: {message}")
         self.error_label.setVisible(True)
         self.retry_button.setVisible(True)
+        motion.fade_in(self.error_label, motion.FAST)
+        motion.pulse(self.retry_button, motion.FAST, 0.84)
 
     def content(self) -> str:
         return self._content
@@ -379,18 +432,19 @@ class MessageWidget(QWidget):
         if not text:
             label.setVisible(False)
             return
-        color = {
-            "success": theme.SUCCESS,
-            "error": theme.DANGER,
-            "stopped": theme.FAINT,
-        }.get(str(state), theme.accent())
+        color = theme.state_color(str(state))
+        was_visible = label.isVisible()
         label.setText(text)
         label.setToolTip(detail or text)
         label.setStyleSheet(
-            f"color: {color}; border-color: {theme.BORDER};"
+            f"color: {color}; border-color: {theme.mix(theme.BORDER, color, 0.35)};"
             " font-size: 8pt; padding: 2px 7px; border-radius: 8px;"
         )
         label.setVisible(True)
+        if was_visible:
+            motion.pulse(label, motion.FAST, 0.85)
+        else:
+            motion.fade_in(label, motion.FAST)
 
     def refresh_markdown(self) -> None:
         """Re-render after a theme or mode accent change."""
@@ -402,6 +456,26 @@ class MessageWidget(QWidget):
     def _copy(self) -> None:
         QApplication.clipboard().setText(self._content)
         QToolTip.showText(self.mapToGlobal(self.rect().topRight()), "Message copied")
+        button = getattr(self, "copy_button", None)
+        if button is None:
+            return
+        button.setIcon(icon("check", theme.SUCCESS, 16))
+        button.setToolTip("Copied")
+        motion.pulse(button, motion.FAST, 0.8)
+        timer = getattr(self, "_copy_timer", None)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(self._reset_copy_icon)
+            self._copy_timer = timer
+        timer.start(1200)
+
+    def _reset_copy_icon(self) -> None:
+        button = getattr(self, "copy_button", None)
+        if button is None:
+            return
+        button.setIcon(icon("copy", theme.MUTED, 16))
+        button.setToolTip("Copy message")
 
     def _edit(self) -> None:
         if not self.message_id:
@@ -419,23 +493,20 @@ class WelcomeView(QWidget):
     suggestion_requested = Signal(str)
 
     SUGGESTIONS = [
-        ("review", "Review my project", "shield"),
         ("bugs", "Find bugs in my code", "search"),
         ("explain", "Explain my codebase", "file-text"),
-        ("tests", "Run project tests", "flask"),
         ("feature", "Help me build a feature", "plus"),
     ]
 
     SUGGESTION_ICON_COLORS = {
-        "review": "#C4B5FD",
         "bugs": "#93C5FD",
         "explain": "#6EE7B7",
-        "tests": "#C4B5FD",
         "feature": "#F0ABFC",
     }
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._entered = False
         self.setMaximumWidth(620)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 10, 24, 24)
@@ -478,6 +549,12 @@ class WelcomeView(QWidget):
             layout.addSpacing(6)
         layout.addStretch(1)
 
+    def showEvent(self, event) -> None:  # noqa: ANN001 - Qt event
+        super().showEvent(event)
+        if not self._entered:
+            self._entered = True
+            motion.fade_slide_in(self, offset=8, base_duration=motion.NORMAL)
+
 
 class ChatView(QScrollArea):
     """Transcript area that keeps the newest message in view."""
@@ -499,8 +576,8 @@ class ChatView(QScrollArea):
         self._container.setObjectName("ChatCanvas")
         self._container.setStyleSheet("QWidget#ChatCanvas { background: transparent; }")
         self._layout = QVBoxLayout(self._container)
-        self._layout.setContentsMargins(28, 20, 28, 20)
-        self._layout.setSpacing(18)
+        self._layout.setContentsMargins(24, 18, 24, 18)
+        self._layout.setSpacing(16)
         self._layout.addStretch(1)
         self.setWidget(self._container)
         self._empty: QWidget | None = None
@@ -526,7 +603,7 @@ class ChatView(QScrollArea):
             return
         for message in messages:
             self._append_widget(self._make_widget(message))
-        self._scroll_to_bottom(force=True)
+        self._scroll_to_bottom(force=True, animate=False)
 
     def add_message(self, message: dict[str, Any]) -> MessageWidget:
         self._remove_empty_state()
@@ -543,6 +620,8 @@ class ChatView(QScrollArea):
         return widget
 
     def _append_widget(self, widget: MessageWidget) -> None:
+        """Keep the transcript bottom-aligned like a normal conversation."""
+
         row = QWidget()
         line = QHBoxLayout(row)
         line.setContentsMargins(0, 0, 0, 0)
@@ -554,8 +633,9 @@ class ChatView(QScrollArea):
             line.addStretch(1)
             line.addWidget(widget, 8, Qt.AlignmentFlag.AlignTop)
             line.addStretch(1)
-        self._layout.insertWidget(max(0, self._layout.count() - 1), row)
-        self._layout.setStretch(self._layout.count() - 1, 1)
+        # Index 0 is the single expanding spacer; messages are inserted after it.
+        self._layout.insertWidget(min(1, self._layout.count()), row)
+        self._layout.setStretch(0, 1)
 
     # -- empty state -----------------------------------------------------
 
@@ -575,17 +655,16 @@ class ChatView(QScrollArea):
         outer = QVBoxLayout(holder)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
-        outer.addStretch(3)
+        outer.addStretch(1)
         line = QHBoxLayout()
         line.setContentsMargins(0, 0, 0, 0)
         line.addStretch(1)
         line.addWidget(welcome, 1)
         line.addStretch(1)
         outer.addLayout(line)
-        outer.addStretch(4)
-        index = max(0, self._layout.count() - 1)
-        self._layout.insertWidget(index, holder, 1)
-        self._layout.setStretch(index + 1, 0)
+        outer.addStretch(1)
+        self._layout.insertWidget(0, holder)
+        self._layout.setStretch(0, 0)
         self._empty = holder
 
     # -- scrolling -------------------------------------------------------
@@ -594,13 +673,18 @@ class ChatView(QScrollArea):
         bar = self.verticalScrollBar()
         return bar.value() >= bar.maximum() - 64
 
-    def _scroll_to_bottom(self, force: bool = False) -> None:
+    def _scroll_to_bottom(self, force: bool = False, animate: bool = True) -> None:
         if not force and not self._at_bottom():
             return
-        QTimer.singleShot(
-            0,
-            lambda: self.verticalScrollBar().setValue(self.verticalScrollBar().maximum()),
-        )
+
+        def scroll() -> None:
+            if animate:
+                motion.animate_scroll(self, base_duration=motion.FAST)
+            else:
+                bar = self.verticalScrollBar()
+                bar.setValue(bar.maximum())
+
+        QTimer.singleShot(0, scroll)
 
     def keep_in_view(self) -> None:
         if self._at_bottom():

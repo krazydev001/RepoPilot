@@ -28,14 +28,24 @@ def test_main_window_builds_all_pages(qapp, tmp_path):
     window = MainWindow(ctx)
     try:
         assert window.stack.count() == 4
+        assert window.stack.indexOf(window.build_page) >= 0
+        assert window.stack.indexOf(window.project_details) >= 0
+        assert "testing" not in window._pages
         assert len(ctx.db.list_providers()) == 11
         assert window.chat_page.composer.provider_combo.count() == len(ctx.enabled_providers())
-        assert window.projects_page.tabs.count() == 2
         assert window.chat_page.conversation_id is None
         window.chat_page.new_chat()
         assert window.chat_page.title_label.text() == "New Chat"
     finally:
         window.close()
+
+
+def test_default_appearance_is_dark(qapp):
+    from repopilot.defaults import DEFAULT_SETTINGS
+    from ui import theme
+
+    assert DEFAULT_SETTINGS["theme_mode"] == "dark"
+    assert theme.theme_mode() == "dark"
 
 
 def test_message_widget_renders_markdown_and_code(qapp):
@@ -178,6 +188,9 @@ def test_settings_window_categories(qapp, tmp_path):
             "general",
             "git",
             "projects",
+            "storage",
+            "advanced",
+            "about",
         }
         window.show_category("models")
         assert window.stack.currentWidget() is window.scrolls["models"]
@@ -185,29 +198,3 @@ def test_settings_window_categories(qapp, tmp_path):
         assert window.stack.currentWidget() is window.scrolls["appearance"]
     finally:
         window.close()
-
-
-def test_review_report_uses_active_provider_model(qapp, tmp_path):
-    from ui.context import build_context
-    from ui.review_report import ReviewReportWidget
-
-    ctx = build_context(tmp_path / "review-ui.db")
-    provider = ctx.db.create_provider(
-        {
-            "id": "review-provider",
-            "name": "Review provider",
-            "kind": "custom",
-            "base_url": "http://127.0.0.1:9/v1",
-            "enabled": True,
-            "config": {"key_optional": True, "default_model": "review-model"},
-        }
-    )
-    widget = ReviewReportWidget(ctx)
-    try:
-        widget.refresh_models()
-        assert widget.provider_combo.count() == 1
-        assert widget.current_provider_id() == provider["id"]
-        assert widget.current_model() == "review-model"
-        assert ctx.db.selected_model() == (provider["id"], "review-model")
-    finally:
-        widget.deleteLater()

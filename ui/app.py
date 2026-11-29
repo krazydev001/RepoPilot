@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from repopilot.config import APP_NAME, DATA_DIR, ensure_dirs
 from repopilot.db import DatabaseInitializationError
 
-from . import motion, theme
+from . import effects, motion, theme
 from .context import build_context
 from .main_window import MainWindow
 
@@ -64,13 +64,26 @@ def run(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    theme.set_theme_mode(ctx.setting("theme_mode", "light"))
+    theme.set_theme_mode(ctx.setting("theme_mode", "dark"))
+    theme.set_dynamic_accents(
+        ctx.setting("dynamic_accents", "true").strip().lower() != "false"
+    )
     theme.apply_theme(
         app,
         ctx.setting("accent", theme.ACCENT),
         ctx.setting_int("font_size", 10),
     )
-    motion.set_enabled(ctx.setting("reduce_motion", "false").strip().lower() != "true")
+    motion.apply_preferences(
+        animations=ctx.setting("animations", "true").strip().lower() != "false",
+        intensity_value=ctx.setting("animation_intensity", "balanced"),
+        reduce_motion=ctx.setting("reduce_motion", "false").strip().lower() == "true",
+    )
+    effects.set_ambient_enabled(
+        ctx.setting(
+            "ambient_effects", ctx.setting("background_glow", "true")
+        ).strip().lower()
+        != "false"
+    )
 
     window = MainWindow(ctx)
     window.show()

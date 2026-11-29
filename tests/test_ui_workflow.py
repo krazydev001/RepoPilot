@@ -74,36 +74,36 @@ def test_attach_scan_and_pages_update(qapp, tmp_path):
         assert project is not None
         assert project["file_count"] >= 3
         assert window.projects_page.list.count() == 1
-        assert "workspace" in window.projects_page.overview.toHtml()
 
         assert window.chat_page.project_id == project["id"]
         assert window.chat_page.project_button.text().startswith("Project:")
-        assert window.review_page.widget.project["id"] == project["id"]
-        assert window.testing_page.widget.project["id"] == project["id"]
-        assert window.projects_page.git_tab.project["id"] == project["id"]
+        assert not hasattr(window, "testing_page")
+        assert "testing" not in window._pages
+        assert "testing" not in window.icon_rail._nav_buttons
+        assert "testing" not in window.sidebar._nav_buttons
 
-        testing = window.testing_page.widget
-        assert wait_for(qapp, lambda: testing.plan_combo.count() > 0)
-        plan_text = testing.plan_combo.currentText()
-        assert "pytest" in plan_text.lower()
+        # Clicking the attached project opens its dedicated details workspace.
+        window.projects_page.list.itemClicked.emit(window.projects_page.list.item(0))
+        assert window.stack.currentWidget() is window.project_details
+        assert window.project_details.project["id"] == project["id"]
+        assert wait_for(qapp, lambda: window.project_details.file_tree.topLevelItemCount() > 0)
+        names = [
+            window.project_details.file_tree.topLevelItem(row).text(0)
+            for row in range(window.project_details.file_tree.topLevelItemCount())
+        ]
+        assert "src" in names
+        assert "pyproject.toml" in names
+        assert wait_for(qapp, lambda: bool(window.project_details._info_values["Branch"].text()))
 
-        git_panel = window.projects_page.git_tab
-        assert wait_for(qapp, lambda: git_panel.branch_badge.text() != "")
-        assert git_panel._status.get("branch")
+        # Standalone Testing has no navigation, page, or welcome entry point.
+        from ui.chat_view import WelcomeView
 
-        # Reviews render real static findings for the fixture code.
-        review = window.review_page.widget
-        review.run_review()
-        assert wait_for(qapp, lambda: review._report is not None)
-        report = review._report
-        assert report["project_id"] == project["id"]
-        assert any(finding["rule"] == "py-eval" for finding in report["findings"])
-
-        # The welcome suggestions route to real pages.
+        assert all(key != "tests" for key, _text, _icon in WelcomeView.SUGGESTIONS)
+        window.show_page("chat")
         window.chat_page.new_chat()
         window.chat_page.set_project(project["id"])
-        window.chat_page._suggestion("review")
-        assert window.stack.currentWidget() is window.review_page
+        window.chat_page._suggestion("tests")
+        assert window.stack.currentWidget() is window.chat_page
     finally:
         window.close()
 
