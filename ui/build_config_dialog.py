@@ -75,8 +75,8 @@ class BuildConfigDialog(QDialog):
         root.setSpacing(12)
 
         intro = muted(
-            "Saved with this build only. The planner prepares instructions; "
-            "the coding agent is reserved for the orchestration engine."
+            "Saved with this build only. The planner prepares the phases and "
+            "instructions; the coding agent executes them one verified phase at a time."
         )
         intro.setWordWrap(True)
         root.addWidget(intro)
@@ -148,7 +148,9 @@ class BuildConfigDialog(QDialog):
         # -- reports -------------------------------------------------------
         content_layout.addWidget(section("REPORTS"))
         self.reports_check = QCheckBox("Generate reports for this build")
-        self.reports_check.setToolTip("Reports are written by the future orchestration engine.")
+        self.reports_check.setToolTip(
+            "Reports are written during the build, after each phase or once at the end."
+        )
         content_layout.addWidget(self.reports_check)
 
         self.report_widget = QWidget()
@@ -187,8 +189,9 @@ class BuildConfigDialog(QDialog):
         self.phases_check.toggled.connect(self._phases_toggled)
 
         notice = muted(
-            "Phase breakdown, file changes and agent activity appear in the build workspace "
-            "once orchestration is connected. No work is started by saving this form."
+            "Phase breakdown, file changes and agent activity stream into the build "
+            "workspace while it runs. No work is started by saving this form; the build "
+            "only writes inside the selected project after you confirm Start build."
         )
         notice.setWordWrap(True)
         content_layout.addWidget(notice)

@@ -125,3 +125,63 @@ def test_read_and_list_stay_inside_the_project(adapter):
     with pytest.raises(WorkspaceError):
         adapter.list_directory("..")
     assert adapter.read_file("app.py")["truncated"] is False
+
+
+def test_rollback_restores_exact_bytes_for_non_utf8_files(adapter, monkeypatch):
+    latin = adapter.root / "latin.py"
+    original = b"VALUE = 1  # caf\xe9\n"
+    latin.write_bytes(original)
+
+    original_write = WorkspaceFileAdapter._write
+
+    def failing_write(path, content):
+        if path.name == "second.py":
+            raise OSError("disk full")
+        return original_write(path, content)
+
+    monkeypatch.setattr(WorkspaceFileAdapter, "_write", staticmethod(failing_write))
+    with pytest.raises(WorkspaceError, match="previous files restored"):
+        adapter.apply(
+            [
+                {"op": "update", "path": "latin.py", "content": "VALUE = 2\n"},
+                {"op": "create", "path": "second.py", "content": "broken\n"},
+            ]
+        )
+    # A decode/encode round-trip would corrupt the invalid UTF-8 byte.
+    assert latin.read_bytes() == original
+
+
+def test_patch_output_is_size_capped(adapter, monkeypatch):
+    import repopilot.workspace as workspace
+
+    monkeypatch.setattr(workspace, "MAX_FILE_BYTES", 10)
+    with pytest.raises(WorkspaceError, match="too large"):
+        adapter.apply(
+            [{"op": "update", "path": "app.py", "content": "VALUE = 1234567890\n"}]
+        )
+    with pytest.raises(WorkspaceError, match="too large"):
+        adapter.apply(
+            [
+                {
+                    "op": "patch",
+                    "path": "app.py",
+                    "edits": [{"search": "VALUE = 1", "replace": "VALUE = 1234567890"}],
+                }
+            ]
+        )
+    assert (adapter.root / "app.py").read_text(encoding="utf-8") == "VALUE = 1\n"
+
+
+def test_case_variant_paths_are_rejected_on_case_insensitive_filesystems(adapter):
+    import os
+
+    if os.path.normcase("App.py") != os.path.normcase("app.py"):
+        pytest.skip("case-sensitive filesystem")
+    with pytest.raises(WorkspaceError, match="appears twice"):
+        adapter.apply(
+            [
+                {"op": "patch", "path": "app.py", "edits": [{"search": "1", "replace": "2"}]},
+                {"op": "update", "path": "APP.py", "content": "VALUE = 3\n"},
+            ]
+        )
+    assert (adapter.root / "app.py").read_text(encoding="utf-8") == "VALUE = 1\n"

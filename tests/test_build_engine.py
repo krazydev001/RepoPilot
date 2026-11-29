@@ -462,3 +462,64 @@ def test_agent_capabilities_come_from_real_tool_names():
     assert agent.execute and agent.prompt
     assert agent.write_tools == ["write_file", "apply_patch"]
     assert agent.prompt_tools == ["agent_prompt"]
+
+
+def test_engine_recovers_a_stopped_build_in_a_new_engine_instance(tmp_path):
+    """A stored checkpoint is enough for a fresh engine to continue safely."""
+
+    calls: list[str] = []
+
+    def counting_responder(system: str, prompt: str) -> str:
+        if system == EXECUTOR_RULES:
+            calls.append("phase-2" if "phase-2 ·" in prompt else "phase-1")
+        return _responder(PLAN_TWO_PHASES)(system, prompt)
+
+    db, engine, conversation, root, _project = _setup(tmp_path)
+    control = {"stop": False}
+
+    async def interrupted_run():
+        events = []
+        async for event in engine.run(
+            conversation["id"], BuildControls(stop=lambda: control["stop"])
+        ):
+            events.append(event)
+            if event.type == "phase" and event.data.get("status") == "completed":
+                control["stop"] = True
+        return events
+
+    first = asyncio.run(interrupted_run())
+    assert first[-1].type == "done"
+    assert first[-1].data["status"] == "stopped"
+
+    stored = engine.session(conversation["id"])
+    assert stored["status"] == "stopped"
+    assert stored["plan"]["phases"][0]["status"] == "completed"
+    assert stored["plan"]["phases"][1]["status"] == "pending"
+    assert stored["checkpoint"]["phase_id"] == "phase-1"
+    assert len(stored["history"]) == 1
+
+    # A new process only has the database: rebuild the engine from scratch.
+    resumed_engine = BuildEngine(
+        db,
+        _Secrets(),
+        _FakeMCP(),
+        engine.indexer,
+        test_runner=_TestRunner(db),
+        adapter_factory=lambda provider, key: ScriptedAdapter(counting_responder),
+        max_attempts=2,
+        auto_run_tests=False,
+    )
+    events = _run(resumed_engine, conversation["id"])
+
+    resumed = resumed_engine.session(conversation["id"])
+    assert resumed["status"] == "completed"
+    assert [phase["status"] for phase in resumed["plan"]["phases"]] == ["completed", "completed"]
+    # The verified phase was not executed again, and its file change was kept.
+    assert calls == ["phase-2"]
+    assert (root / "app.py").read_text(encoding="utf-8") == "VALUE = 2\n"
+    assert (root / "helper.py").exists()
+    assert [record["phase_id"] for record in resumed["history"]].count("phase-1") == 1
+    assert any(event.type == "plan" for event in events)
+    # The checkpoint is cleared only once final verification has finished.
+    assert resumed["checkpoint"]["phase_id"] == ""
+    assert resumed["checkpoint"]["status"] == "completed"

@@ -37,7 +37,6 @@ from repopilot.build_plan import (
     COMPLETED,
     FAILED,
     RUNNING,
-    SKIPPED,
     STATUS_LABELS,
     phase_by_id,
     progress,
@@ -51,14 +50,20 @@ from .icons import icon
 from .widgets import confirm, muted, primary_button, section, toast_message
 from .workspace_switch import WorkspaceSwitch
 
-PHASE_COLORS = {
-    COMPLETED: theme.SEVERITY_COLORS["low"],
-    RUNNING: theme.ACCENT,
-    FAILED: theme.SEVERITY_COLORS["critical"],
-    BLOCKED: theme.SEVERITY_COLORS["high"],
-    SKIPPED: theme.MUTED,
-    "pending": theme.MUTED,
-}
+
+def _phase_color(state: str) -> str:
+    """Resolve phase colours at paint time so accent/theme changes apply."""
+
+    if state == RUNNING:
+        return theme.accent()
+    if state == COMPLETED:
+        return theme.SEVERITY_COLORS["low"]
+    if state == FAILED:
+        return theme.SEVERITY_COLORS["critical"]
+    if state == BLOCKED:
+        return theme.SEVERITY_COLORS["high"]
+    # Pending, skipped and unknown phases share the quiet muted tone.
+    return theme.MUTED
 
 
 def _clamp(text: str, limit: int = 60) -> str:
@@ -686,7 +691,7 @@ class BuildPage(QWidget):
             state = str(phase.get("status") or "pending")
             badge = QLabel(state)
             badge.setStyleSheet(
-                f"color: {PHASE_COLORS.get(state, theme.MUTED)}; font-weight: 600;"
+                f"color: {_phase_color(state)}; font-weight: 600;"
             )
             row_layout.addWidget(badge, 0)
 

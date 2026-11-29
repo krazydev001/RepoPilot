@@ -226,6 +226,9 @@ class WorkspaceFileAdapter:
             edits = _edits_for(change)
             current = target.read_text(encoding="utf-8", errors="replace")
             normalized["content"] = self._patched(relative, current, edits)
+        # A patch can grow a file just as much as a full update; both are capped.
+        if "content" in normalized and len(normalized["content"].encode("utf-8")) > MAX_FILE_BYTES:
+            raise WorkspaceError("The proposed file content is too large.")
         return normalized
 
     @staticmethod
@@ -254,9 +257,12 @@ class WorkspaceFileAdapter:
         seen: set[str] = set()
         for change in changes:
             item = self.validate(change)
-            if item["path"] in seen:
+            # Windows/macOS compare file names case-insensitively, so `App.py`
+            # and `app.py` are the same file and must not be written twice.
+            key = os.path.normcase(item["path"])
+            if key in seen:
                 raise WorkspaceError(f"{item['path']} appears twice in one change set.")
-            seen.add(item["path"])
+            seen.add(key)
             normalized.append(item)
         return {"changes": normalized}
 
@@ -271,6 +277,25 @@ class WorkspaceFileAdapter:
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
                 handle.write(content)
+            os.replace(temporary, path)
+        except Exception:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+            raise
+
+    @staticmethod
+    def _write_bytes(path: Path, data: bytes) -> None:
+        """Atomically restore exact bytes (rollback must not decode/encode)."""
+
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(
+            prefix=".repopilot-", suffix=".tmp", dir=str(path.parent)
+        )
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(data)
             os.replace(temporary, path)
         except Exception:
             try:
@@ -327,9 +352,7 @@ class WorkspaceFileAdapter:
                     if target.exists():
                         target.unlink()
                 else:
-                    WorkspaceFileAdapter._write(
-                        target, previous.decode("utf-8", errors="replace")
-                    )
+                    WorkspaceFileAdapter._write_bytes(target, previous)
             except Exception:
                 # A rollback that cannot complete is reported by the caller's
                 # exception; never mask the original failure.

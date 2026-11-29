@@ -10,6 +10,7 @@
 # Local workspace/tooling metadata
 .freebuff/
 .cloud-attachments/
+.tools/
 
 # Python
 __pycache__/

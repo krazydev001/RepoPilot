@@ -49,9 +49,14 @@ class BuildConfigError(ValueError):
     """Raised when a build session cannot be saved with the given settings."""
 
 
-def available_agents(home: Path | None = None, which=shutil.which) -> list[dict[str, Any]]:
-    """List supported coding agents with honest local-detection information."""
+def available_agents(home: Path | None = None, which=None) -> list[dict[str, Any]]:
+    """List supported coding agents with honest local-detection information.
 
+    ``which`` defaults to :func:`shutil.which` at call time so detection can be
+    replaced (tests, alternative PATH probes) without rebinding this module.
+    """
+
+    which = which or shutil.which
     root = Path(home or Path.home())
     agents: list[dict[str, Any]] = []
     for client in CLIENTS:

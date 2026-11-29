@@ -171,6 +171,7 @@ STATE_COLORS = {
     "warning": "#E8C36B",
     "paused": "#E8C36B",
     "blocked": "#FF9F6B",
+    "info": "#6EA8FF",
     "error": "#FF7A85",
     "failed": "#FF7A85",
     "stopped": "#827D8E",
@@ -877,6 +878,8 @@ def state_color(state: str) -> str:
         return DISABLED_TEXT
     if key in {"processing", "planning", "thinking"}:
         return STATE_COLORS["processing"]
+    if key == "info":
+        return STATE_COLORS["info"]
     if key == "running":
         return _accent
     if key == "focused":
