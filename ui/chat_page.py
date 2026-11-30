@@ -418,9 +418,17 @@ class ChatPage(QWidget):
         self.title_label.setText(_clamp(title, 60))
         window = self.window()
         if window is not None:
-            window.setWindowTitle(
-                f"{_clamp(title, 60)} — {APP_NAME}" if self.conversation_id else APP_NAME
+            root_stack = getattr(window, "root_stack", None)
+            setup_page = getattr(window, "setup_page", None)
+            showing_setup = (
+                root_stack is not None
+                and setup_page is not None
+                and root_stack.currentWidget() is setup_page
             )
+            if not showing_setup:
+                window.setWindowTitle(
+                    f"{_clamp(title, 60)} — {APP_NAME}" if self.conversation_id else APP_NAME
+                )
 
         provider_id = self.composer.current_provider_id()
         provider = self.ctx.db.get_provider(provider_id) if provider_id else None
