@@ -46,10 +46,16 @@ from repopilot.defaults import DEFAULT_MODE
 
 from . import theme
 from .build_worker import BuildWorker
-from .build_status import is_stale, stale_message
+from .build_status import (
+    activity_state,
+    elapsed_label,
+    is_stale,
+    stale_message,
+)
 from .context import AppContext
 from .icons import icon
 from .widgets import confirm, muted, primary_button, section, toast_message
+from .workers import AsyncTask
 from .workspace_switch import WorkspaceSwitch
 
 
@@ -119,6 +125,8 @@ class BuildPage(QWidget):
         self._attachments: list[dict[str, Any]] = []
         self._session: dict[str, Any] | None = None
         self._worker: BuildWorker | None = None
+        self._preflight_task: AsyncTask | None = None
+        self._last_preflight: dict[str, Any] | None = None
         self._current_prompt = ""
         self._pending_pause = False
         self._last_event = 0.0
@@ -329,6 +337,40 @@ class BuildPage(QWidget):
 
         # -- agent activity ------------------------------------------------
         body_layout.addWidget(section("AGENT ACTIVITY"))
+        self.activity_card = QFrame()
+        self.activity_card.setObjectName("BuildInfoCard")
+        activity_layout = QGridLayout(self.activity_card)
+        activity_layout.setContentsMargins(18, 12, 18, 12)
+        activity_layout.setHorizontalSpacing(20)
+        activity_layout.setVerticalSpacing(6)
+        self.activity_title = QLabel("No activity")
+        self.activity_title.setObjectName("BuildEmptyTitle")
+        activity_layout.addWidget(self.activity_title, 0, 0, 1, 2)
+        self.activity_message = muted("", wrap=True)
+        activity_layout.addWidget(self.activity_message, 1, 0, 1, 2)
+        self._activity_fields: dict[str, QLabel] = {}
+        for column, (key, title) in enumerate(
+            (
+                ("phase", "Phase"),
+                ("tool", "Tool"),
+                ("file", "Current file"),
+                ("counts", "Tasks"),
+                ("duration", "Duration"),
+                ("retry", "Retry / recovery"),
+            )
+        ):
+            row = 2 + column // 3
+            cell = QVBoxLayout()
+            cell.setSpacing(1)
+            cell.addWidget(muted(title, wrap=False))
+            value = QLabel("—")
+            value.setObjectName("BuildInfoValue")
+            value.setWordWrap(True)
+            self._activity_fields[key] = value
+            cell.addWidget(value)
+            activity_layout.addLayout(cell, row, column % 3)
+        self.activity_card.setVisible(False)
+        body_layout.addWidget(self.activity_card)
         self.activity_summary = muted("", wrap=True)
         self.activity_summary.setVisible(False)
         body_layout.addWidget(self.activity_summary)
@@ -613,10 +655,19 @@ class BuildPage(QWidget):
             return theme.SEVERITY_COLORS["low"]
         if status in {"failed", "blocked"}:
             return theme.SEVERITY_COLORS["critical"]
-        if status in {"running", "planning"}:
-            return theme.ACCENT
-        if status in {"paused", "stopped", "partially_completed"}:
+        if status in {"waiting", "retrying", "recovering", "paused", "stopped", "partially_completed"}:
             return theme.SEVERITY_COLORS["medium"]
+        if status in {
+            "queued",
+            "initializing",
+            "analyzing",
+            "planning",
+            "running",
+            "executing",
+            "verifying",
+            "completing",
+        }:
+            return theme.ACCENT
         return theme.MUTED
 
     def _render_session(self) -> None:
@@ -639,8 +690,17 @@ class BuildPage(QWidget):
             "partially_completed",
             "paused",
             "stopped",
-            "running",
+            "queued",
+            "initializing",
+            "analyzing",
             "planning",
+            "running",
+            "executing",
+            "verifying",
+            "completing",
+            "waiting",
+            "retrying",
+            "recovering",
         }:
             self.error_banner.setVisible(False)
         self.status_pill.setText(label)
@@ -703,9 +763,56 @@ class BuildPage(QWidget):
             self.current_meta.setText("")
 
         self._render_phases(phases)
+        self._render_activity(session)
         self._render_log(session)
         self._render_files(session)
         self._render_buttons(session, phases, running)
+
+    def _render_activity(self, session: dict[str, Any]) -> None:
+        activity = activity_state(session)
+        has_activity = bool(session) and bool(
+            activity["message"] or activity["action"] or session.get("plan")
+        )
+        self.activity_card.setVisible(has_activity)
+        if not has_activity:
+            return
+        action = activity["action"].replace("_", " ").strip()
+        title = action.title() if action else "Waiting"
+        if activity["phase_name"]:
+            title += f" · {activity['phase_name']}"
+        self.activity_title.setText(title)
+        self.activity_card.setToolTip(activity["task"] or "")
+        self.activity_message.setText(activity["message"] or "No step reported yet.")
+        phase_text = activity["phase_name"] or "—"
+        if activity["current_index"]:
+            phase_text = f"{activity['current_index']} · {phase_text}"
+        self._activity_fields["phase"].setText(phase_text)
+        self._activity_fields["tool"].setText(activity["tool"] or "—")
+        shown_files = activity["files"][:3]
+        file_text = ", ".join(shown_files) if shown_files else "—"
+        if len(activity["files"]) > 3:
+            file_text += f" +{len(activity['files']) - 3}"
+        self._activity_fields["file"].setText(file_text)
+        self._activity_fields["counts"].setText(
+            f"{activity['completed']} done · {activity['pending']} pending · "
+            f"{activity['failed']} failed · {activity['total']} total"
+        )
+        self._activity_fields["duration"].setText(
+            activity["duration"] or elapsed_label(session) or "—"
+        )
+        retry = activity["retry"]
+        if retry:
+            attempt = retry.get("attempt")
+            maximum = retry.get("max")
+            retry_text = (
+                f"attempt {attempt}/{maximum}" if attempt and maximum else "retrying"
+            )
+            if retry.get("round"):
+                maximum_rounds = retry.get("max_rounds") or retry.get("max")
+                retry_text += f" · continuation {retry['round']}/{maximum_rounds}".rstrip("/")
+        else:
+            retry_text = activity["status"] or "—"
+        self._activity_fields["retry"].setText(retry_text)
 
     def _render_phases(self, phases: list[dict[str, Any]]) -> None:
         _clear_layout(self._phase_layout)
@@ -856,8 +963,8 @@ class BuildPage(QWidget):
         return self.ctx.build_engine()
 
     def start_build(self) -> None:
-        if self._worker:
-            toast_message(self, "A build is already running.")
+        if self._worker or self._preflight_task:
+            toast_message(self, "A build is already running or being checked.")
             return
         if not self.conversation_id or not self._config.get("coding_agent"):
             QMessageBox.warning(
@@ -880,6 +987,13 @@ class BuildPage(QWidget):
             QMessageBox.warning(self, "No project", "Choose an attached project for this build.")
             self.configure_requested.emit()
             return
+        self._begin_preflight(self._confirm_start)
+
+    def _confirm_start(self, preflight: dict[str, Any] | None = None) -> None:
+        conversation_id = str(self.conversation_id or "")
+        if not conversation_id:
+            return
+        project = self.ctx.db.get_project(str(self._config.get("project_id") or ""))
         agent = next(
             (
                 item
@@ -892,8 +1006,8 @@ class BuildPage(QWidget):
             self,
             "Start build",
             "RepoPilot will plan the task, send phase prompts to the selected coding agent, "
-            f"apply file changes inside {project.get('root_path')}, and run the project's "
-            "detected test command during verification.\n\n"
+            f"apply file changes inside {project.get('root_path') if project else 'the project'}, and run "
+            "the project's detected test command during verification.\n\n"
             f"Agent: {agent['name'] if agent else self._config.get('coding_agent')}\n"
             f"Planner: {self._config.get('planner_provider_id')} · "
             f"{self._config.get('planner_model')}\n\n"
@@ -904,7 +1018,7 @@ class BuildPage(QWidget):
         self._start_worker()
 
     def resume_build(self) -> None:
-        if self._worker:
+        if self._worker or self._preflight_task:
             return
         if not self.conversation_id:
             self.start_build()
@@ -914,13 +1028,101 @@ class BuildPage(QWidget):
                 self, "Original task required", "This build has no saved task to resume."
             )
             return
-        self._start_worker()
+        self._begin_preflight(self._start_worker)
 
-    def _start_worker(self) -> None:
+    def _begin_preflight(self, on_ready) -> None:  # noqa: ANN001 - Qt callback
+        """Check providers and MCP connections before any execution starts."""
+
+        conversation_id = str(self.conversation_id or "")
+        if not conversation_id:
+            return
+        engine = self._engine()
+        probe = getattr(engine, "preflight", None)
+        if not callable(probe):
+            on_ready({})
+            return
+        self._emit_activity("thinking", "Checking provider and MCP connections")
+        self.status_pill.setText("Checking connections")
+        self.status_pill.setStyleSheet(
+            f"color: {theme.SEVERITY_COLORS['medium']}; font-weight: 600;"
+        )
+        self.meta_label.setText("Build workspace · checking connections")
+        self.error_banner.setVisible(False)
+        self.start_button.setEnabled(False)
+        self.resume_button.setEnabled(False)
+        task = AsyncTask(lambda: probe(conversation_id), self)
+        task.finished_ok.connect(
+            lambda result, callback=on_ready: self._on_preflight_result(result, callback)
+        )
+        task.failed.connect(
+            lambda message, callback=on_ready: self._on_preflight_result(
+                {"status": "failed", "message": str(message), "checks": []}, callback
+            )
+        )
+        task.finished.connect(self._clear_preflight_task)
+        self._preflight_task = task
+        task.start()
+
+    def _clear_preflight_task(self) -> None:
+        task = self._preflight_task
+        self._preflight_task = None
+        if task is not None:
+            task.deleteLater()
+
+    def _on_preflight_result(self, result: dict[str, Any] | None, on_ready) -> None:  # noqa: ANN001
+        result = dict(result or {})
+        status = str(result.get("status") or "failed").lower()
+        detail = str(result.get("message") or "")
+        self._last_preflight = result
+        failed = [item for item in result.get("checks") or [] if item.get("status") in {"blocked", "failed"}]
+        if status in {"blocked", "failed"}:
+            self._render_session()
+            self._show_error(detail or "Execution is blocked by a failed connection check.")
+            self.status_pill.setText("Blocked" if status == "blocked" else "Failed")
+            self.status_pill.setStyleSheet(
+                f"color: {theme.SEVERITY_COLORS['critical']}; font-weight: 600;"
+            )
+            self._emit_activity("error", detail or "Execution blocked")
+            self._show_preflight_dialog(result)
+            return
+        if status == "warning":
+            toast_message(self, detail or "Execution can start with warnings.")
+        self._render_session()
+        on_ready(result)
+
+    def _show_preflight_dialog(self, result: dict[str, Any]) -> None:
+        message = str(result.get("message") or "Execution is blocked.")
+        missing = list(result.get("missing") or [])
+        if missing:
+            message += "\n\nRequired: " + "; ".join(missing[:5])
+        box = QMessageBox(self)
+        box.setWindowTitle("Execution blocked")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setText("RepoPilot did not start this build.")
+        box.setInformativeText(message[:3000])
+        actions = list(result.get("actions") or [])
+        action = actions[0] if actions else {}
+        open_button = box.addButton(
+            str(action.get("label") or "Open Settings"), QMessageBox.ButtonRole.ActionRole
+        )
+        box.addButton("Close", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is open_button:
+            category = str(action.get("category") or "providers")
+            if category in {"providers", "mcp"}:
+                self.settings_requested.emit(category)
+            else:
+                self.configure_requested.emit()
+
+    def _start_worker(self, preflight: dict[str, Any] | None = None) -> None:
         try:
             engine = self._engine()
             if self._session is None:
                 engine.create_session(str(self.conversation_id))
+                self._load_session()
+            record = getattr(engine, "record_preflight", None)
+            if callable(record) and self._last_preflight:
+                record(str(self.conversation_id), self._last_preflight)
                 self._load_session()
         except BuildEngineError as exc:
             QMessageBox.warning(self, "Build cannot start", str(exc))
@@ -960,7 +1162,7 @@ class BuildPage(QWidget):
         toast_message(self, "Stopping the build.")
 
     def retry_phase(self) -> None:
-        if self._worker or not self.conversation_id:
+        if self._worker or self._preflight_task or not self.conversation_id:
             return
         try:
             self._session = self._engine().reset_phase(self.conversation_id)
@@ -969,7 +1171,7 @@ class BuildPage(QWidget):
             return
         self._render_session()
         self._emit_activity("ready", "Retrying the failed phase")
-        self._start_worker()
+        self._begin_preflight(self._start_worker)
 
     # -- events ------------------------------------------------------------
 
@@ -982,6 +1184,8 @@ class BuildPage(QWidget):
             )
             if data.get("detail"):
                 toast_message(self, str(data["detail"]))
+            self._load_session()
+            self._render_session()
             return
         if kind == "plan":
             self._load_session()
@@ -1011,6 +1215,28 @@ class BuildPage(QWidget):
         if kind == "prompt":
             self._current_prompt = str(data.get("prompt") or "")
             self._emit_activity("thinking", "Execution prompt ready")
+            return
+        if kind == "activity":
+            action = str(data.get("action") or "activity")
+            files = [
+                str(path)
+                for key in ("files", "created", "modified", "deleted")
+                for path in (data.get(key) or [])
+                if str(path).strip()
+            ]
+            detail = str(data.get("message") or action.replace("_", " "))
+            if files:
+                detail += " · " + ", ".join(dict.fromkeys(files))
+            if data.get("tool"):
+                detail += f" · {data['tool']}"
+            state = "success" if data.get("status") == "completed" else "files"
+            if data.get("status") in {"error", "blocked", "failed"}:
+                state = "error"
+            elif data.get("status") in {"retrying", "recovering"}:
+                state = "thinking"
+            self._emit_activity(state, detail[:240])
+            self._load_session()
+            self._render_session()
             return
         if kind == "agent":
             capabilities = data.get("capabilities") or {}

@@ -191,6 +191,7 @@ class ConnectorState:
     connected_at: str = ""
     error: str = ""
     attempts: int = 0
+    active: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -201,6 +202,7 @@ class ConnectorState:
             "connected_at": self.connected_at,
             "error": self.error,
             "attempts": self.attempts,
+            "active": self.active,
             "result": self.result.to_dict() if self.result else None,
         }
 
@@ -212,6 +214,8 @@ class _Runtime:
     stop: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task[Any] | None = None
     closed: bool = False
+    call_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    close_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 def _parse_tools(response: Any) -> tuple[list[str], dict[str, Any]]:
@@ -333,7 +337,9 @@ def _run_preflight(config: ConnectorConfig) -> ConnectionResult | None:
 
 
 class MCPConnectionManager:
-    """Own all connector sessions and recovery in one place."""
+    """Own connector sessions, with one exclusive coding-agent connection."""
+
+    AGENT_KEYS = frozenset({"claude", "cursor", "codex", "opencode", "kilo"})
 
     def __init__(
         self, db: "Database | None" = None, log_path: Path | str | None = None
@@ -344,6 +350,8 @@ class MCPConnectionManager:
         self._configs: dict[str, ConnectorConfig] = {}
         self._states: dict[str, ConnectorState] = {}
         self._runtimes: dict[str, _Runtime] = {}
+        self._active_agent_key = ""
+        self._operation_lock = asyncio.Lock()
         self._loop = asyncio.new_event_loop()
         self._closed = False
         self._thread = threading.Thread(
@@ -404,7 +412,7 @@ class MCPConnectionManager:
                 state.status = "disconnecting"
         # Never call into the event loop while holding the registry lock.
         if changed:
-            self._call(self._disconnect_async(config.key))
+            self._call(self._disconnect_managed_async(config.key))
         if persist:
             self._persist()
 
@@ -412,9 +420,12 @@ class MCPConnectionManager:
         with self._lock:
             if key not in self._configs:
                 return
+        disconnected = self._call(self._disconnect_managed_async(key))
+        if not disconnected.ok:
+            raise RuntimeError(disconnected.message)
+        with self._lock:
             self._configs.pop(key, None)
             self._states.pop(key, None)
-        self._call(self._disconnect_async(key))
         self._persist()
 
     def configs(self) -> list[ConnectorConfig]:
@@ -483,28 +494,103 @@ class MCPConnectionManager:
             pass
 
     async def _close_all_async(self) -> None:
-        for key in list(self._runtimes):
-            await self._stop_runtime(key, "application shutdown")
+        async with self._operation_lock:
+            for key in list(self._runtimes):
+                closed = await self._stop_runtime(key, "application shutdown")
+                if not closed:
+                    state = self._states.get(key)
+                    if state is not None:
+                        state.status = "failed"
+                        state.active = False
+                        state.error = "Session cleanup failed during application shutdown."
+            self._active_agent_key = ""
 
     # -- public operations ------------------------------------------------
 
     def connect(self, key: str) -> ConnectionResult:
-        return self._call(self._connect_async(key))
+        return self._call(self._connect_managed_async(key))
 
     def disconnect(self, key: str) -> ConnectionResult:
-        return self._call(self._disconnect_async(key))
+        return self._call(self._disconnect_managed_async(key))
 
     def reconnect(self, key: str) -> ConnectionResult:
-        def work() -> Any:
-            async def run() -> Any:
-                await self._disconnect_async(key, announce=False)
-                state = self.state(key)
-                state.status = "reconnecting"
-                return await self._connect_async(key)
+        return self._call(self._reconnect_managed_async(key))
 
-            return run()
+    async def _connect_managed_async(self, key: str) -> ConnectionResult:
+        async with self._operation_lock:
+            if key in self.AGENT_KEYS:
+                current = self._runtimes.get(key)
+                if current is not None and not current.closed and self.state(key).status == "connected":
+                    self._active_agent_key = key
+                    self.state(key).active = True
+                    return self.state(key).result or ConnectionResult(True, f"{key} is connected.")
+                # Clean every stale agent runtime before creating another. The
+                # first disconnect failure aborts the switch and keeps the old
+                # runtime registered, so the manager never lies about cleanup.
+                for old_key in sorted(self.AGENT_KEYS):
+                    if old_key == key:
+                        continue
+                    state = self._states.get(old_key)
+                    if old_key not in self._runtimes and not (state and state.status in {"connected", "connecting", "reconnecting", "disconnecting"}):
+                        continue
+                    cleaned = await self._disconnect_async(old_key)
+                    if not cleaned.ok or old_key in self._runtimes:
+                        return ConnectionResult(
+                            False,
+                            f"Could not verify that {old_key} disconnected; {key} was not started.",
+                            ConnectionCategory.UNKNOWN,
+                            "Retry disconnecting the current coding agent before switching.",
+                            False,
+                        )
+                self._active_agent_key = ""
+                for agent_key in self.AGENT_KEYS:
+                    state = self._states.get(agent_key)
+                    if state:
+                        state.active = False
 
-        return self._call(work())
+            result = await self._connect_async(key)
+            if key in self.AGENT_KEYS:
+                state = self._states.get(key)
+                if result.ok and key in self._runtimes and state and state.status == "connected":
+                    self._active_agent_key = key
+                    state.active = True
+                elif state:
+                    still_live = key in self._runtimes and not self._runtimes[key].closed
+                    self._active_agent_key = key if still_live else ""
+                    state.active = still_live
+            return result
+
+    async def _disconnect_managed_async(self, key: str) -> ConnectionResult:
+        async with self._operation_lock:
+            return await self._disconnect_async(key)
+
+    async def _reconnect_managed_async(self, key: str) -> ConnectionResult:
+        async with self._operation_lock:
+            if self.config(key) is None:
+                return ConnectionResult(
+                    False,
+                    f"Unknown MCP connector: {key}.",
+                    ConnectionCategory.CONFIGURATION,
+                    "Register the connector before reconnecting.",
+                    False,
+                )
+            disconnected = await self._disconnect_async(key, announce=False)
+            if not disconnected.ok:
+                return disconnected
+            state = self.state(key)
+            state.status = "reconnecting"
+            # Reuse the serialized switch path without taking the lock twice.
+            if key in self.AGENT_KEYS:
+                for old_key in sorted(self.AGENT_KEYS):
+                    if old_key != key and old_key in self._runtimes:
+                        cleaned = await self._disconnect_async(old_key)
+                        if not cleaned.ok or old_key in self._runtimes:
+                            return cleaned
+            result = await self._connect_async(key)
+            if key in self.AGENT_KEYS:
+                state.active = bool(result.ok and key in self._runtimes)
+                self._active_agent_key = key if state.active else ""
+            return result
 
     def test(self, key: str) -> ConnectionResult:
         return self._call(self._test_async(key))
@@ -621,7 +707,9 @@ class MCPConnectionManager:
             )
             return preflight
 
-        await self._disconnect_async(key, announce=False)
+        cleaned = await self._disconnect_async(key, announce=False)
+        if not cleaned.ok or key in self._runtimes:
+            return cleaned
         state = self.state(key)
         attempts_allowed = int(config.retries) + 1
         for attempt in range(1, attempts_allowed + 1):
@@ -716,43 +804,77 @@ class MCPConnectionManager:
             state = self._states.get(key)
             config = self._configs.get(key)
         if state is None:
-            await self._stop_runtime(key, "connector removed")
+            closed = await self._stop_runtime(key, "connector removed")
+            if not closed or key in self._runtimes:
+                return ConnectionResult(
+                    False,
+                    f"Could not verify that {key} disconnected.",
+                    ConnectionCategory.UNKNOWN,
+                    "Retry cleanup before removing this connector.",
+                    False,
+                )
             return ConnectionResult(True, f"{key} disconnected.")
         if announce:
             state.status = "disconnecting"
-        await self._stop_runtime(key, "user disconnect" if announce else "reconnecting")
+        closed = await self._stop_runtime(key, "user disconnect" if announce else "reconnecting")
+        if not closed or key in self._runtimes:
+            state.status = "failed"
+            state.active = key == self._active_agent_key
+            state.error = f"Could not verify that {config.name if config else key} disconnected."
+            return ConnectionResult(
+                False,
+                state.error,
+                ConnectionCategory.UNKNOWN,
+                "The current session is still registered. Retry disconnecting before switching agents.",
+                False,
+            )
         state.status = "disabled" if config and not config.enabled else "disconnected"
+        state.active = False
+        if key == self._active_agent_key:
+            self._active_agent_key = ""
         if announce:
             log_event("connector_disconnected", connector=key, reason="user disconnect")
         return ConnectionResult(True, f"{config.name if config else key} disconnected.")
 
-    async def _stop_runtime(self, key: str, reason: str) -> None:
-        runtime = self._runtimes.pop(key, None)
+    async def _stop_runtime(self, key: str, reason: str) -> bool:
+        runtime = self._runtimes.get(key)
         if runtime is None:
-            return
+            return True
         runtime.stop.set()
         if runtime.task is not None:
             try:
                 await asyncio.wait_for(runtime.task, timeout=5)
             except (asyncio.TimeoutError, asyncio.CancelledError):
                 runtime.task.cancel()
-        if not runtime.closed:
-            await self._close_runtime(runtime, reason)
+        async with runtime.call_lock:
+            closed = runtime.closed or await self._close_runtime(runtime, reason)
+        if closed:
+            self._runtimes.pop(key, None)
+        return closed
 
-    async def _close_runtime(self, runtime: _Runtime, reason: str) -> None:
-        if runtime.closed:
-            return
-        runtime.closed = True
-        try:
-            await runtime.client.__aexit__(None, None, None)
-        except Exception:  # pragma: no cover
-            pass
+    async def _close_runtime(self, runtime: _Runtime, reason: str) -> bool:
+        async with runtime.close_lock:
+            if runtime.closed:
+                return True
+            try:
+                await runtime.client.__aexit__(None, None, None)
+            except Exception as exc:
+                log_event(
+                    "connector_session_close_failed",
+                    connector=runtime.config.key,
+                    transport=runtime.config.transport,
+                    reason=reason,
+                    error=str(exc),
+                )
+                return False
+            runtime.closed = True
         log_event(
             "connector_session_closed",
             connector=runtime.config.key,
             transport=runtime.config.transport,
             reason=reason,
         )
+        return True
 
     async def _watch(self, key: str, runtime: _Runtime) -> None:
         try:
@@ -760,11 +882,19 @@ class MCPConnectionManager:
         except asyncio.CancelledError:  # pragma: no cover - task cleanup
             pass
         finally:
-            await self._close_runtime(runtime, "session stopped")
+            async with runtime.call_lock:
+                closed = runtime.closed or await self._close_runtime(runtime, "session stopped")
             with self._lock:
                 state = self._states.get(key)
-            if state is not None and state.status in {"connected", "reconnecting"}:
+            if state is not None and not closed:
+                state.status = "failed"
+                state.active = key == self._active_agent_key
+                state.error = "MCP session cleanup failed; switching is blocked until cleanup succeeds."
+            elif state is not None and state.status in {"connected", "reconnecting"}:
                 state.status = "disconnected"
+                state.active = False
+                if key == self._active_agent_key:
+                    self._active_agent_key = ""
 
     async def _test_async(self, key: str) -> ConnectionResult:
         config = self.config(key)
@@ -813,7 +943,16 @@ class MCPConnectionManager:
                 False,
             )
         try:
-            response = await runtime.client.call_tool(name, arguments)
+            async with runtime.call_lock:
+                if runtime.closed or state.status != "connected" or self._runtimes.get(key) is not runtime:
+                    return ConnectionResult(
+                        False,
+                        f"Connector {key} began disconnecting before the tool call started.",
+                        ConnectionCategory.DISCONNECTED,
+                        "The request was not sent. Connect the agent again before continuing.",
+                        False,
+                    )
+                response = await runtime.client.call_tool(name, arguments)
             if bool(getattr(response, "is_error", False)):
                 return ConnectionResult(
                     False,
@@ -828,6 +967,9 @@ class MCPConnectionManager:
             category, message, suggestion, retryable = classify_exception(exc)
             state.status = "failed"
             state.error = message
+            state.active = False
+            if key == self._active_agent_key:
+                self._active_agent_key = ""
             await self._stop_runtime(key, f"tool call failed: {message}")
             log_event(
                 "connector_tool_failed",

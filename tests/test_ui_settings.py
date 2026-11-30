@@ -28,9 +28,12 @@ def test_settings_pages_persist_and_describe_categories(qapp, tmp_path):
     window = SettingsWindow(ctx)
     try:
         assert window.current_description.text() == CATEGORY_META["general"][1]
+        assert window.general_page.context_spin.value() == 60_000
 
+        window.general_page.context_spin.setValue(72_000)
         window.general_page.auto_scan_check.setChecked(False)
         window.general_page.save()
+        assert ctx.db.get_setting("context_chars") == "72000"
         assert ctx.db.get_setting("auto_scan") == "false"
 
         window.show_category("advanced")

@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from PySide6.QtCore import QTimer, Qt, QPropertyAnimation, QRectF, Property, Signal
+from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
     QApplication,
@@ -96,6 +96,8 @@ class ChatPage(QWidget):
         self._render_timer.timeout.connect(self._flush_stream)
         self._model_task: AsyncTask | None = None
         self._build_worker: BuildWorker | None = None
+        self._build_preflight_task: AsyncTask | None = None
+        self._build_last_preflight: dict[str, Any] | None = None
         self._build_block: BuildProcessBlock | None = None
         self._build_session: dict[str, Any] | None = None
         self._build_last_event = 0.0
@@ -216,6 +218,27 @@ class ChatPage(QWidget):
         )
         layout.addWidget(self._bottom_space, 1)
 
+        # A persistent gear sits in the real bottom-left corner of the chat,
+        # outside the centred composer, so Settings is always one click away.
+        self.settings_button = icon_button(
+            "settings", "Settings (Ctrl+,)", size=16, button_size=30
+        )
+        self.settings_button.setObjectName("CornerSettingsButton")
+        self.settings_button.setParent(self)
+        self.settings_button.clicked.connect(
+            lambda: self.settings_requested.emit("general")
+        )
+        self.settings_button.raise_()
+
+        self.mcp_button = icon_button(
+            "server", "MCP server, detected apps and tests", size=16, button_size=30
+        )
+        self.mcp_button.setObjectName("CornerMCPButton")
+        self.mcp_button.setParent(self)
+        self.mcp_button.clicked.connect(lambda: self.settings_requested.emit("mcp"))
+        self.mcp_button.raise_()
+        self._position_settings_button()
+
         self._set_conversation_view(False)
         self.refresh_models()
         self.refresh_projects()
@@ -245,21 +268,11 @@ class ChatPage(QWidget):
     def refresh_theme(self) -> None:
         """Re-colour the wordmark, status row and composer after a palette change."""
 
-        # Update the project button (still present).
-        project_button = getattr(self, "project_button", None)
-        if project_button is not None:
-            project_button.setIcon(icon("folder", theme.MUTED, 13))
-        # Update the branch icon.
-        branch_icon = getattr(self, "_branch_icon", None)
-        if branch_icon is not None:
-            branch_icon.setPixmap(
-                icon("git-branch", theme.FAINT, 13).pixmap(13, 13)
-            )
-        # Update the tools button.
-        tools_button = getattr(self, "tools_button", None)
-        if tools_button is not None:
-            tools_button.setIcon(icon("more-horizontal", theme.FAINT, 16))
-        # Refresh child components.
+        self.settings_button.setIcon(icon("settings", theme.MUTED, 16))
+        self.mcp_button.setIcon(icon("server", theme.MUTED, 16))
+        self.project_button.setIcon(icon("folder", theme.MUTED, 13))
+        self._branch_icon.setPixmap(icon("git-branch", theme.FAINT, 13).pixmap(13, 13))
+        self.tools_button.setIcon(icon("more-horizontal", theme.FAINT, 16))
         self._hero.refresh_theme()
         composer = getattr(self, "composer", None)
         if composer is not None:
@@ -387,8 +400,19 @@ class ChatPage(QWidget):
 
         margin = max(24, (self.width() - 880) // 2)
         self._composer_layout.setContentsMargins(margin, 8, margin, 8)
-        self._status_outer.setContentsMargins(margin, 2, margin, 14)
+        # Leave the bottom-left corner to the MCP and settings buttons on narrow windows.
+        self._status_outer.setContentsMargins(max(52, margin), 2, margin, 14)
+        self._position_settings_button()
         self._elide_path()
+
+    def _position_settings_button(self) -> None:
+        if not hasattr(self, "settings_button"):
+            return
+        self.settings_button.move(14, max(8, self.height() - 44))
+        self.settings_button.raise_()
+        if hasattr(self, "mcp_button"):
+            self.mcp_button.move(14, max(8, self.height() - 80))
+            self.mcp_button.raise_()
 
     def _set_conversation_view(self, filled: bool) -> None:
         """Center the wordmark and composer before a chat, then show the log."""
@@ -418,17 +442,9 @@ class ChatPage(QWidget):
         self.title_label.setText(_clamp(title, 60))
         window = self.window()
         if window is not None:
-            root_stack = getattr(window, "root_stack", None)
-            setup_page = getattr(window, "setup_page", None)
-            showing_setup = (
-                root_stack is not None
-                and setup_page is not None
-                and root_stack.currentWidget() is setup_page
+            window.setWindowTitle(
+                f"{_clamp(title, 60)} — {APP_NAME}" if self.conversation_id else APP_NAME
             )
-            if not showing_setup:
-                window.setWindowTitle(
-                    f"{_clamp(title, 60)} — {APP_NAME}" if self.conversation_id else APP_NAME
-                )
 
         provider_id = self.composer.current_provider_id()
         provider = self.ctx.db.get_provider(provider_id) if provider_id else None
@@ -1130,15 +1146,95 @@ class ChatPage(QWidget):
         self._refresh_title()
 
         engine = self.ctx.build_engine()
+        probe = getattr(engine, "preflight", None)
+        if callable(probe):
+            self._begin_build_preflight(engine)
+            return
+        self._continue_build_start(engine)
+
+    def _begin_build_preflight(self, engine) -> None:  # noqa: ANN001 - engine protocol
+        if not self.conversation_id or self._build_preflight_task is not None:
+            return
+        probe = getattr(engine, "preflight", None)
+        if not callable(probe):
+            self._continue_build_start(engine)
+            return
+        self.composer.set_locked(True)
+        self._emit_activity("thinking", "Checking provider and MCP connections")
+        task = AsyncTask(lambda: probe(str(self.conversation_id or "")), self)
+        task.finished_ok.connect(
+            lambda result, active=engine: self._on_build_preflight_result(result, active)
+        )
+        task.failed.connect(
+            lambda message, active=engine: self._on_build_preflight_result(
+                {"status": "failed", "message": str(message), "checks": []}, active
+            )
+        )
+        task.finished.connect(self._clear_build_preflight_task)
+        self._build_preflight_task = task
+        task.start()
+
+    def _clear_build_preflight_task(self) -> None:
+        task = self._build_preflight_task
+        self._build_preflight_task = None
+        if task is not None:
+            task.deleteLater()
+
+    def _on_build_preflight_result(self, result: dict[str, Any] | None, engine) -> None:  # noqa: ANN001
+        result = dict(result or {})
+        status = str(result.get("status") or "failed").lower()
+        detail = str(result.get("message") or "")
+        self._build_last_preflight = result
+        if status in {"blocked", "failed"}:
+            self.composer.set_locked(False)
+            self._emit_activity("error", detail or "Build blocked by a failed connection check")
+            self._show_build_preflight_dialog(result)
+            return
+        if status == "warning":
+            toast_message(self, detail or "Build can start with warnings.")
+        self._continue_build_start(engine)
+
+    def _show_build_preflight_dialog(self, result: dict[str, Any]) -> None:
+        message = str(result.get("message") or "Execution is blocked.")
+        missing = list(result.get("missing") or [])
+        if missing:
+            message += "\n\nRequired: " + "; ".join(missing[:5])
+        box = QMessageBox(self)
+        box.setWindowTitle("Build blocked")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setText("RepoPilot did not start this build.")
+        box.setInformativeText(message[:3000])
+        actions = list(result.get("actions") or [])
+        action = actions[0] if actions else {}
+        open_button = box.addButton(
+            str(action.get("label") or "Open Settings"), QMessageBox.ButtonRole.ActionRole
+        )
+        box.addButton("Close", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is open_button:
+            category = str(action.get("category") or "providers")
+            if category in {"providers", "mcp"}:
+                self.settings_requested.emit(category)
+            else:
+                self.open_page_requested.emit("build")
+
+    def _continue_build_start(self, engine) -> None:  # noqa: ANN001 - engine protocol
+        if not self.conversation_id:
+            return
         existing = self.ctx.db.get_build_session(self.conversation_id)
         session = existing["state"] if existing else None
         if session is None or build_status.is_final(session):
             try:
                 session = engine.create_session(self.conversation_id)
             except BuildEngineError as exc:
+                self.composer.set_locked(False)
                 QMessageBox.warning(self, "Build cannot start", str(exc))
                 self._emit_activity("error", str(exc))
                 return
+        record = getattr(engine, "record_preflight", None)
+        if callable(record) and self._build_last_preflight:
+            record(self.conversation_id, self._build_last_preflight)
+            session = self._load_build_session() or session
         self._show_build_block(session)
         self._start_build_worker(engine)
 
@@ -1198,8 +1294,16 @@ class ChatPage(QWidget):
             self._build_block.set_running(True)
         if kind == "status":
             status = str(data.get("status") or "")
-            state = "thinking" if status in {"planning", "running"} else build_status.tone(session)
+            state = "thinking" if status in build_status.ACTIVE_STATUSES else build_status.tone(session)
             self._emit_activity(state, str(data.get("detail") or build_status.status_label(status)))
+        elif kind == "activity":
+            status = str(data.get("status") or "")
+            state = "error" if status in {"error", "blocked", "failed"} else "thinking"
+            detail = str(data.get("message") or data.get("action") or "Build activity")
+            files = list(data.get("files") or [])
+            if files:
+                detail += " · " + ", ".join(str(item) for item in files[:3])
+            self._emit_activity(state, detail[:240])
         elif kind == "phase":
             self._emit_activity(
                 "files" if data.get("status") == "running" else "thinking",
@@ -1307,9 +1411,13 @@ class ChatPage(QWidget):
             self._emit_activity("thinking", "Pausing after the current step")
 
     def _resume_build(self) -> None:
-        if self._build_worker is not None or not self.conversation_id:
+        if self._build_worker is not None or self._build_preflight_task is not None or not self.conversation_id:
             return
-        self._start_build_worker()
+        engine = self.ctx.build_engine()
+        if callable(getattr(engine, "preflight", None)):
+            self._begin_build_preflight(engine)
+            return
+        self._start_build_worker(engine)
 
     def _stop_build(self) -> None:
         if self._build_worker is not None:
@@ -1319,14 +1427,18 @@ class ChatPage(QWidget):
             self._emit_activity("stopped", "Stopping the build")
 
     def _retry_build_phase(self) -> None:
-        if self._build_worker is not None or not self.conversation_id:
+        if self._build_worker is not None or self._build_preflight_task is not None or not self.conversation_id:
             return
         try:
             self.ctx.build_engine().reset_phase(self.conversation_id)
         except BuildEngineError as exc:
             toast_message(self, str(exc))
             return
-        self._start_build_worker()
+        engine = self.ctx.build_engine()
+        if callable(getattr(engine, "preflight", None)):
+            self._begin_build_preflight(engine)
+            return
+        self._start_build_worker(engine)
 
     def _render_stored_build(self) -> None:
         """Reopen a conversation's build as a process block in the transcript."""

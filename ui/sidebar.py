@@ -58,7 +58,7 @@ ACTIVITY_META = {
 }
 
 EXPANDED_WIDTH = 320
-COLLAPSED_WIDTH = 76
+COLLAPSED_WIDTH = 72
 
 
 
@@ -73,7 +73,6 @@ class Sidebar(QWidget):
     conversation_renamed = Signal(str, str)
     nav_requested = Signal(str)
     settings_requested = Signal()
-    mcp_requested = Signal()
     pc_info_requested = Signal()
     providers_requested = Signal()
     project_requested = Signal()
@@ -133,7 +132,7 @@ class Sidebar(QWidget):
         self.search_button.setVisible(False)
         self.collapse_button = icon_button("panel-left", "Collapse sidebar")
         self.collapse_button.clicked.connect(self._toggle_collapsed)
-        top.addWidget(self.collapse_button)
+        self.collapse_button.setVisible(False)
 
         self.search = QLineEdit()
         self.search.setObjectName("SettingsSearch")
@@ -301,13 +300,6 @@ class Sidebar(QWidget):
         self.models_button.clicked.connect(self.providers_requested)
         root.addWidget(self.models_button)
 
-        self.mcp_button = nav_button("MCP & Agents", "server")
-        self.mcp_button.setObjectName("SidebarMCPButton")
-        self.mcp_button.setCheckable(False)
-        self.mcp_button.setToolTip("MCP server setup, coding agents and connectors")
-        self.mcp_button.clicked.connect(self.mcp_requested)
-        root.addWidget(self.mcp_button)
-
         self.settings_button = nav_button("Settings", "settings")
         self.settings_button.setCheckable(False)
         self.settings_button.clicked.connect(self.settings_requested)
@@ -360,6 +352,7 @@ class Sidebar(QWidget):
         self.project_card.setVisible(False)
         self.projects_label.setVisible(False)
         self.project_list.setVisible(False)
+        self.recents_label.setVisible(False)
         self.set_workspace_mode("chat")
 
     # -- construction helpers --------------------------------------------
@@ -473,8 +466,6 @@ class Sidebar(QWidget):
         self.terminal_button.setToolTip("Open the integrated terminal (Ctrl+4)")
         self.models_button.setText("" if collapsed else "Models & API")
         self.models_button.setToolTip("Providers, API keys and model discovery")
-        self.mcp_button.setText("" if collapsed else "MCP & Agents")
-        self.mcp_button.setToolTip("MCP server setup, coding agents and connectors")
         self.pc_info_button.setText("" if collapsed else "PC Information")
         self.pc_info_button.setToolTip("Local machine and application diagnostics")
 
@@ -484,7 +475,6 @@ class Sidebar(QWidget):
             self.new_project_button,
             self.terminal_button,
             self.models_button,
-            self.mcp_button,
             self.settings_button,
             self.pc_info_button,
             *self._nav_buttons.values(),

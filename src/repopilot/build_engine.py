@@ -27,6 +27,7 @@ from .build_agent import (
     WORKSPACE_SOURCE,
     AgentError,
     MCPAgentChannel,
+    MCPAgentError,
     ModelExecutor,
 )
 from .build_plan import (
@@ -35,6 +36,7 @@ from .build_plan import (
     FAILED,
     PENDING,
     RUNNING,
+    SKIPPED,
     STATUS_LABELS,
     PlanError,
     extract_json,
@@ -60,7 +62,7 @@ from .build_prompts import (
 from .db import Database, new_id, now_iso
 from .projects.context import ContextEngine
 from .providers.base import ProviderError
-from .providers.registry import get_adapter
+from .providers.registry import get_adapter, key_is_optional
 from .testing import TestRunner, detect_test_plans
 from .workspace import WorkspaceError, WorkspaceFileAdapter
 
@@ -75,6 +77,12 @@ MAX_RESULT_RECORDS = 60
 MODEL_TIMEOUT_SECONDS = 240.0
 RETRY_ATTEMPTS = 3
 RETRY_BASE_DELAY = 1.0
+
+# A blocked phase may be retried once or twice when pending phases are waiting
+# on it. The bound prevents a deterministic failure from looping forever while
+# still letting the engine continue independently runnable work automatically.
+MAX_CONTINUATION_ROUNDS = 2
+PREFLIGHT_TIMEOUT_SECONDS = 20.0
 
 _TRANSIENT_MARKERS = (
     "timeout",
@@ -93,7 +101,13 @@ _TRANSIENT_MARKERS = (
 )
 
 _FILE_TOKEN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./\\-]*\.[A-Za-z0-9]{1,10}")
-_FINAL_STATUSES = {"completed", "completed_with_issues", "partially_completed", "failed"}
+_FINAL_STATUSES = {
+    "completed",
+    "completed_with_issues",
+    "partially_completed",
+    "blocked",
+    "failed",
+}
 
 
 @dataclass
@@ -261,7 +275,25 @@ class BuildEngine:
             "plan": None,
             "current_phase": "",
             "current_prompt": "",
-            "status": "idle",
+            "status": "queued",
+            "connection": {},
+            "recovery": {},
+            "activity": {
+                "task": str(task or "")[:500],
+                "phase_id": "",
+                "phase_name": "",
+                "action": "queued",
+                "message": "Waiting for execution to start.",
+                "files": [],
+                "tool": "",
+                "status": "queued",
+                "started_at": now_iso(),
+                "updated_at": now_iso(),
+                "retry": {},
+            },
+            "continuation_rounds": 0,
+            "terminal_status": "",
+            "terminal_reason": "",
             "history": [],
             "files": {"created": [], "modified": [], "deleted": []},
             "decisions": [],
@@ -302,6 +334,367 @@ class BuildEngine:
         self._save(state)
         return state
 
+    async def preflight(
+        self,
+        conversation_id: str,
+        *,
+        check_provider: bool = True,
+        check_agent: bool = True,
+        timeout: float = PREFLIGHT_TIMEOUT_SECONDS,
+    ) -> dict[str, Any]:
+        """Validate everything a real build needs before any work starts.
+
+        The result is a serialisable report with one of the four user-facing
+        states (``ready``, ``warning``, ``blocked`` or ``failed``). Required
+        failures block execution; optional gaps only add warnings.
+        """
+
+        config = self.db.get_build_config(conversation_id) or {}
+        checks: list[dict[str, Any]] = []
+        missing: list[str] = []
+        warnings: list[str] = []
+        actions: list[dict[str, str]] = []
+
+        def add(
+            key: str,
+            label: str,
+            status: str,
+            detail: str,
+            *,
+            required: bool = True,
+            action: str = "",
+            category: str = "",
+        ) -> None:
+            checks.append(
+                {
+                    "key": key,
+                    "label": label,
+                    "status": status,
+                    "detail": str(detail or ""),
+                    "required": bool(required),
+                }
+            )
+            if status in {"blocked", "failed"} and required:
+                missing.append(str(detail or label))
+                if action:
+                    actions.append({"label": action, "category": category})
+            elif status == "warning":
+                warnings.append(str(detail or label))
+
+        if not config:
+            add(
+                "config",
+                "Build configuration",
+                "blocked",
+                "This build has no saved configuration. Choose a planner, agent and project first.",
+                action="Open Build Settings",
+                category="build",
+            )
+
+        provider_id = str(config.get("planner_provider_id") or "")
+        model = str(config.get("planner_model") or "").strip()
+        agent_key = str(config.get("coding_agent") or "")
+        project_id = str(config.get("project_id") or "")
+
+        if not provider_id:
+            add(
+                "provider",
+                "AI provider",
+                "blocked",
+                "No planner API provider is selected for this build.",
+                action="Open Settings",
+                category="providers",
+            )
+        if not model:
+            add(
+                "model",
+                "Planner model",
+                "blocked",
+                "No planner model is selected for this build.",
+                action="Open Build Settings",
+                category="build",
+            )
+        if not agent_key:
+            add(
+                "agent",
+                "Coding agent",
+                "blocked",
+                "No coding agent is selected for this build.",
+                action="Open Build Settings",
+                category="build",
+            )
+        if not project_id:
+            add(
+                "project",
+                "Project",
+                "blocked",
+                "No project is attached to this build.",
+                action="Choose Project",
+                category="projects",
+            )
+
+        provider = self.db.get_provider(provider_id) if provider_id else None
+        if provider_id and not provider:
+            add(
+                "provider",
+                "AI provider",
+                "blocked",
+                "The selected planner provider no longer exists.",
+                action="Open Settings",
+                category="providers",
+            )
+        elif provider and not provider.get("enabled"):
+            add(
+                "provider",
+                "AI provider",
+                "blocked",
+                f"{provider.get('name') or 'The planner provider'} is disabled.",
+                action="Open Settings",
+                category="providers",
+            )
+
+        api_key: str | None = None
+        if provider and provider.get("enabled"):
+            try:
+                api_key = self.secrets.get_key(provider_id)
+            except Exception as exc:
+                add(
+                    "provider-key",
+                    "API credentials",
+                    "blocked",
+                    f"Could not read the saved API key: {exc}",
+                    action="Open Settings",
+                    category="providers",
+                )
+            else:
+                if not api_key and not key_is_optional(provider):
+                    add(
+                        "provider-key",
+                        "API credentials",
+                        "blocked",
+                        f"No API key is saved for {provider.get('name') or 'the planner provider'}.",
+                        action="Open Settings",
+                        category="providers",
+                    )
+            if check_provider and not missing:
+                adapter = None
+                try:
+                    adapter = self.model_executor.adapter_factory(provider, api_key)
+                    probe = getattr(adapter, "test_connection", None)
+                    if not callable(probe):
+                        add(
+                            "provider-health",
+                            "Provider connection",
+                            "warning",
+                            "This provider adapter has no connection probe; saved configuration will be used.",
+                            required=False,
+                        )
+                    else:
+                        health = await asyncio.wait_for(
+                            probe(model or None), timeout=max(1.0, float(timeout))
+                        )
+                        ok = bool((health or {}).get("ok", True))
+                        detail = str((health or {}).get("message") or "Provider reachable.")
+                        add(
+                            "provider-health",
+                            "Provider connection",
+                            "ready" if ok else "blocked",
+                            detail,
+                            action="Open Settings" if not ok else "",
+                            category="providers",
+                        )
+                except asyncio.TimeoutError:
+                    add(
+                        "provider-health",
+                        "Provider connection",
+                        "blocked",
+                        f"The provider did not answer within {timeout:.0f}s.",
+                        action="Open Settings",
+                        category="providers",
+                    )
+                except Exception as exc:
+                    add(
+                        "provider-health",
+                        "Provider connection",
+                        "blocked",
+                        f"Provider health check failed: {str(exc) or exc.__class__.__name__}",
+                        action="Open Settings",
+                        category="providers",
+                    )
+
+        project = self.db.get_project(project_id) if project_id else None
+        if project_id and not project:
+            add(
+                "project",
+                "Project",
+                "blocked",
+                "The attached project no longer exists.",
+                action="Choose Project",
+                category="projects",
+            )
+        elif project:
+            root = str(project.get("root_path") or "")
+            try:
+                WorkspaceFileAdapter(root)
+            except WorkspaceError as exc:
+                add(
+                    "workspace",
+                    "Workspace",
+                    "blocked",
+                    str(exc),
+                    action="Choose Project",
+                    category="projects",
+                )
+            else:
+                add("workspace", "Workspace", "ready", f"Workspace available at {root}.")
+
+        agent_profile: dict[str, Any] = {}
+        if agent_key and check_agent:
+            try:
+                agent_profile = await asyncio.wait_for(
+                    asyncio.to_thread(self.agent.profile, agent_key, True),
+                    timeout=max(1.0, float(timeout)),
+                )
+            except asyncio.TimeoutError:
+                add(
+                    "agent-health",
+                    "MCP coding agent",
+                    "blocked",
+                    f"{agent_key} did not connect within {timeout:.0f}s.",
+                    action="Open MCP Settings",
+                    category="mcp",
+                )
+            except Exception as exc:
+                add(
+                    "agent-health",
+                    "MCP coding agent",
+                    "blocked",
+                    f"Could not validate {agent_key}: {str(exc) or exc.__class__.__name__}",
+                    action="Open MCP Settings",
+                    category="mcp",
+                )
+            else:
+                available = bool(agent_profile.get("available"))
+                detail = str(
+                    agent_profile.get("message")
+                    or (
+                        f"{agent_profile.get('name') or agent_key} connected with "
+                        f"{len(agent_profile.get('tools') or [])} tool(s)."
+                    )
+                )
+                add(
+                    "agent-health",
+                    "MCP coding agent",
+                    "ready" if available else "blocked",
+                    detail,
+                    action="Open MCP Settings" if not available else "",
+                    category="mcp",
+                )
+                if available:
+                    # Verify the live connection itself rather than trusting a
+                    # label from a previous screen. Probes are optional because
+                    # some manager implementations expose only the tool list.
+                    connections = getattr(self.agent, "connections", None)
+                    probe = getattr(connections, "test", None)
+                    if callable(probe):
+                        try:
+                            probe_result = await asyncio.wait_for(
+                                asyncio.to_thread(probe, agent_key),
+                                timeout=max(1.0, float(timeout)),
+                            )
+                            ok = bool(getattr(probe_result, "ok", True))
+                            if not ok:
+                                add(
+                                    "agent-probe",
+                                    "MCP live connection",
+                                    "blocked",
+                                    str(getattr(probe_result, "message", "") or "MCP connection probe failed."),
+                                    action="Open MCP Settings",
+                                    category="mcp",
+                                )
+                        except Exception as exc:
+                            add(
+                                "agent-probe",
+                                "MCP live connection",
+                                "blocked",
+                                f"MCP connection probe failed: {str(exc) or exc.__class__.__name__}",
+                                action="Open MCP Settings",
+                                category="mcp",
+                            )
+                    tools = list(agent_profile.get("tools") or [])
+                    capabilities = agent_profile.get("capabilities") or {}
+                    required_tools = list(capabilities.get("required_tools") or [])
+                    unavailable = [tool for tool in required_tools if tool not in tools]
+                    if unavailable:
+                        add(
+                            "agent-tools",
+                            "MCP tools",
+                            "blocked",
+                            "The selected agent is missing required tools: "
+                            + ", ".join(unavailable),
+                            action="Open MCP Settings",
+                            category="mcp",
+                        )
+                    elif not tools:
+                        add(
+                            "agent-tools",
+                            "MCP tools",
+                            "warning",
+                            "The agent connected but exposed no tools.",
+                            required=False,
+                        )
+                    elif not capabilities.get("prompt"):
+                        add(
+                            "agent-prompt",
+                            "Prompt tool",
+                            "warning",
+                            "The agent exposes no prompt tool; RepoPilot will use its workspace executor.",
+                            required=False,
+                        )
+
+        status = "failed" if any(
+            check["status"] == "failed" and check["required"] for check in checks
+        ) else "blocked" if missing else "warning" if warnings else "ready"
+        if status == "ready":
+            message = "All required providers, MCP connections and tools are available."
+        elif status == "warning":
+            message = "Execution can start with warnings: " + " ".join(warnings)
+        else:
+            message = "Execution is blocked: " + " ".join(missing)
+        return {
+            "status": status,
+            "message": message,
+            "checks": checks,
+            "missing": missing,
+            "warnings": warnings,
+            "actions": actions,
+            "provider": provider,
+            "agent": agent_profile,
+            "project": project,
+            "ran_at": now_iso(),
+        }
+
+    def record_preflight(self, conversation_id: str, result: dict[str, Any]) -> None:
+        """Persist the validated connection report on the build session."""
+
+        state = self.session(conversation_id)
+        if state is None:
+            return
+        checks = list(result.get("checks") or [])
+        provider = next((item for item in checks if item.get("key") == "provider-health"), {})
+        agent = next((item for item in checks if item.get("key") == "agent-health"), {})
+        state["preflight"] = result
+        state["connection"] = {
+            "status": str(result.get("status") or "unknown"),
+            "message": str(result.get("message") or ""),
+            "provider": str(provider.get("status") or ""),
+            "provider_detail": str(provider.get("detail") or ""),
+            "mcp": str(agent.get("status") or ""),
+            "mcp_detail": str(agent.get("detail") or ""),
+            "checked_at": str(result.get("ran_at") or now_iso()),
+        }
+        self._save(state)
+
     def _refresh_config(self, state: dict[str, Any]) -> None:
         """Re-read the conversation's saved settings without losing progress."""
 
@@ -339,6 +732,12 @@ class BuildEngine:
             ("reports", []),
             ("retry_counts", {}),
             ("log", []),
+            ("activity", {}),
+            ("continuation_rounds", 0),
+            ("terminal_status", ""),
+            ("terminal_reason", ""),
+            ("connection", {}),
+            ("recovery", {}),
         ):
             state.setdefault(key, default)
 
@@ -359,6 +758,100 @@ class BuildEngine:
         return _event(
             "status", status=status, label=STATUS_LABELS.get(status, status), detail=detail
         )
+
+    def _activity(
+        self,
+        state: dict[str, Any],
+        action: str,
+        message: str,
+        *,
+        phase: dict[str, Any] | None = None,
+        files: list[str] | None = None,
+        tool: str = "",
+        status: str = "running",
+        retry: dict[str, Any] | None = None,
+    ) -> BuildEvent:
+        """Persist and emit what the build is doing right now.
+
+        Activity is derived from real engine steps, not a timer. The UI reads
+        the same value from the saved session after a restart.
+        """
+
+        phase_id = str((phase or {}).get("id") or state.get("current_phase") or "")
+        phase_name = str((phase or {}).get("name") or "")
+        previous = dict(state.get("activity") or {})
+        now = now_iso()
+        same_step = (
+            previous.get("action") == action and previous.get("phase_id") == phase_id
+        )
+        activity = {
+            "task": str(state.get("task") or "")[:500],
+            "phase_id": phase_id,
+            "phase_name": phase_name or str(previous.get("phase_name") or ""),
+            "action": str(action),
+            "message": str(message)[:1200],
+            "files": [str(item) for item in (files or [])][:20],
+            "tool": str(tool or "")[:160],
+            "status": str(status),
+            "started_at": previous.get("started_at") if same_step else now,
+            "updated_at": now,
+            "retry": dict(retry or {}),
+        }
+        if phase is None and not activity["phase_name"]:
+            activity["phase_name"] = str(previous.get("phase_name") or "")
+        state["activity"] = activity
+        self._save(state)
+        return _event("activity", **activity)
+
+    def _unfinished_phases(self, state: dict[str, Any]) -> list[dict[str, Any]]:
+        phases = list((state.get("plan") or {}).get("phases") or [])
+        return [phase for phase in phases if phase.get("status") not in {COMPLETED, SKIPPED}]
+
+    def _continue_blocked_phase(self, state: dict[str, Any]) -> dict[str, Any] | None:
+        """Reset one blocked phase when pending work is waiting on it.
+
+        This is the automatic continuation pass. It is deliberately bounded:
+        a phase that fails deterministically is retried at most
+        :data:`MAX_CONTINUATION_ROUNDS` times, and the final result is then
+        reported as blocked/failed instead of a premature partial success.
+        """
+
+        phases = list((state.get("plan") or {}).get("phases") or [])
+        pending = [phase for phase in phases if phase.get("status") == PENDING]
+        blocked = [phase for phase in phases if phase.get("status") == BLOCKED]
+        rounds = int(state.get("continuation_rounds") or 0)
+        if not pending or not blocked or rounds >= MAX_CONTINUATION_ROUNDS:
+            return None
+        target = next(
+            (
+                phase
+                for phase in blocked
+                if any(
+                    str(phase.get("id")) in (item.get("dependencies") or [])
+                    for item in pending
+                )
+            ),
+            blocked[0],
+        )
+        last_error = str(target.get("last_error") or "")
+        target["recovery_context"] = last_error
+        target["status"] = PENDING
+        target["last_error"] = ""
+        target["attempts"] = 0
+        state.setdefault("retry_counts", {})[str(target.get("id"))] = 0
+        state["continuation_rounds"] = rounds + 1
+        state["status"] = "recovering"
+        state["error"] = ""
+        state["current_phase"] = str(target.get("id") or "")
+        state["recovery"] = {
+            "status": "continuing",
+            "message": f"Retrying blocked phase {target.get('id')} because pending work is waiting on it.",
+            "round": rounds + 1,
+            "max_rounds": MAX_CONTINUATION_ROUNDS,
+            "at": now_iso(),
+        }
+        self._save(state)
+        return target
 
     def _progress(self, state: dict[str, Any]) -> BuildEvent:
         phases = (state.get("plan") or {}).get("phases") or []
@@ -386,6 +879,7 @@ class BuildEngine:
 
         total = max(1, int(attempts if attempts is not None else self.retry_attempts))
         last: Exception | None = None
+        base_status = str((state or {}).get("status") or "")
         for attempt in range(1, total + 1):
             try:
                 return await asyncio.wait_for(
@@ -406,6 +900,14 @@ class BuildEngine:
                 break
             delay = min(8.0, self.retry_base_delay * (2 ** (attempt - 1)))
             if state is not None:
+                if base_status:
+                    self._pending_events.append(
+                        self._status(
+                            state,
+                            "waiting",
+                            f"Waiting {delay:.1f}s before retry {attempt + 1}/{total}.",
+                        )
+                    )
                 self._pending_events.append(
                     self._log(
                         state,
@@ -414,8 +916,23 @@ class BuildEngine:
                         f"in {delay:.1f}s.",
                     )
                 )
+                self._pending_events.append(
+                    self._activity(
+                        state,
+                        "retrying",
+                        f"Model request failed ({last}). Retrying "
+                        f"{attempt + 1}/{total} in {delay:.1f}s.",
+                        tool="model",
+                        status="retrying",
+                        retry={"attempt": attempt, "max": total, "delay": delay},
+                    )
+                )
             if delay:
                 await asyncio.sleep(delay)
+            if state is not None and base_status:
+                self._pending_events.append(
+                    self._status(state, base_status, "Retry wait finished; continuing.")
+                )
         raise last or AgentError("The model request failed.")
 
     @staticmethod
@@ -508,6 +1025,17 @@ class BuildEngine:
             return
 
         state["error"] = ""
+        state["terminal_status"] = ""
+        state["terminal_reason"] = ""
+        state["continuation_rounds"] = 0
+        state["recovery"] = {}
+        yield self._status(state, "initializing", "Validating the saved build configuration.")
+        yield self._activity(
+            state,
+            "initializing",
+            "Validating build configuration, provider, project and execution agent.",
+            tool="engine",
+        )
         config = state.get("config") or {}
         provider = self.db.get_provider(str(config.get("planner_provider_id") or ""))
         if not provider or not provider.get("enabled"):
@@ -517,6 +1045,9 @@ class BuildEngine:
             )
             self.fail_session(conversation_id, message)
             yield self._status(state, "failed")
+            yield self._activity(
+                state, "error", message, tool="provider", status="failed"
+            )
             yield _event("error", message=message)
             yield _event("done", status="failed", summary=message)
             return
@@ -525,6 +1056,9 @@ class BuildEngine:
             message = "This build has no planner model saved."
             self.fail_session(conversation_id, message)
             yield self._status(state, "failed")
+            yield self._activity(
+                state, "error", message, tool="provider", status="failed"
+            )
             yield _event("error", message=message)
             yield _event("done", status="failed", summary=message)
             return
@@ -533,6 +1067,9 @@ class BuildEngine:
             message = "The project for this build is no longer attached."
             self.fail_session(conversation_id, message)
             yield self._status(state, "failed")
+            yield self._activity(
+                state, "error", message, tool="workspace", status="failed"
+            )
             yield _event("error", message=message)
             yield _event("done", status="failed", summary=message)
             return
@@ -541,11 +1078,36 @@ class BuildEngine:
         except WorkspaceError as exc:
             self.fail_session(conversation_id, str(exc))
             yield self._status(state, "failed")
+            yield self._activity(
+                state, "error", str(exc), tool="workspace", status="failed"
+            )
             yield _event("error", message=str(exc))
             yield _event("done", status="failed", summary=str(exc))
             return
 
-        yield self._status(state, "planning" if not state.get("plan") else "running")
+        if not state.get("plan"):
+            yield self._status(state, "analyzing", "Inspecting project context.")
+            yield self._activity(
+                state,
+                "analyzing",
+                "Inspecting the project structure and attached context.",
+                tool="project indexer",
+            )
+            yield self._status(state, "planning", "Creating the implementation plan.")
+            yield self._activity(
+                state,
+                "planning",
+                "Creating the implementation plan from the task and project context.",
+                tool="planner",
+            )
+        else:
+            yield self._status(state, "analyzing", "Reloading the saved plan and checkpoint.")
+            yield self._activity(
+                state,
+                "analyzing",
+                "Reloading the saved plan, completed phases and checkpoint.",
+                tool="checkpoint",
+            )
         yield self._log(
             state,
             "planner",
@@ -562,13 +1124,16 @@ class BuildEngine:
                 self.fail_session(conversation_id, message)
                 state["error"] = str(exc)
                 yield self._status(state, "failed")
+                yield self._activity(
+                    state, "error", message, tool="planner", status="failed"
+                )
                 yield _event("error", message=message)
                 yield _event("done", status="failed", summary=message)
                 return
             for event in self._take_retry_events():
                 yield event
             state["plan"] = plan
-            state["status"] = "running"
+            state["status"] = "executing"
             self._save(state)
             yield _event(
                 "plan",
@@ -576,6 +1141,12 @@ class BuildEngine:
                 summary=plan.get("summary"),
                 warnings=plan.get("warnings") or [],
                 phase_count=plan.get("phase_count"),
+            )
+            yield self._activity(
+                state,
+                "executing",
+                f"Plan ready with {plan['phase_count']} phase(s). Starting execution.",
+                tool="engine",
             )
             yield self._log(
                 state, "planner", f"Plan ready with {plan['phase_count']} phase(s)."
@@ -609,18 +1180,73 @@ class BuildEngine:
 
             action = next_action(list(plan.get("phases") or []))
             if action["phase"] is None:
-                if action["reason"] == "blocked":
-                    state["status"] = "blocked"
-                    self._save(state)
+                unfinished = self._unfinished_phases(state)
+                if not unfinished:
+                    break
+                target = self._continue_blocked_phase(state)
+                if target is not None:
+                    yield self._status(
+                        state,
+                        "recovering",
+                        f"Retrying blocked phase {target.get('id')} because pending work is waiting on it.",
+                    )
+                    yield self._activity(
+                        state,
+                        "recovering",
+                        f"Recovering blocked phase '{target.get('name')}'. Pending phases are waiting on it.",
+                        phase=target,
+                        tool="engine",
+                        status="recovering",
+                        retry={"round": state.get("continuation_rounds"), "max": MAX_CONTINUATION_ROUNDS},
+                    )
                     yield self._log(
                         state,
-                        "error",
-                        "Dependent phases are waiting on a blocked phase; stopping the loop.",
+                        "warn",
+                        f"Continuing automatically: retrying blocked phase {target.get('id')} "
+                        f"(continuation {state.get('continuation_rounds')}/{MAX_CONTINUATION_ROUNDS}).",
                     )
+                    continue
+                names = ", ".join(
+                    f"{item.get('id')} ({item.get('status')})" for item in unfinished[:8]
+                )
+                if action["reason"] == "waiting":
+                    message = (
+                        "The build cannot continue because unfinished phases are waiting on "
+                        f"dependencies that never became available: {names}. "
+                        "Retry the blocked phase or adjust the plan."
+                    )
+                else:
+                    message = (
+                        "The build stopped with unfinished work: "
+                        f"{names}. A required phase is blocked or failed after its retry "
+                        "budget, so dependent work cannot run automatically. Retry the "
+                        "failed phase or fix the reported error, then resume the build."
+                    )
+                any_completed = any(
+                    item.get("status") == COMPLETED for item in plan.get("phases") or []
+                )
+                state["terminal_status"] = "blocked" if any_completed else "failed"
+                state["terminal_reason"] = message
+                state["error"] = message
+                state["status"] = "verifying"
+                self._save(state)
+                yield self._activity(
+                    state,
+                    "error",
+                    message,
+                    tool="engine",
+                    status=state["terminal_status"],
+                )
+                yield self._log(state, "error", message)
                 break
 
             phase = action["phase"]
             state["current_phase"] = str(phase["id"])
+            yield self._status(
+                state,
+                "executing",
+                f"Executing phase {phase.get('index') or ''}: {phase.get('name')}",
+            )
             yield _event(
                 "phase",
                 phase_id=phase["id"],
@@ -636,6 +1262,16 @@ class BuildEngine:
                 continue
             yield self._progress(state)
 
+        yield self._status(
+            state, "verifying", "Running final verification, tests and result checks."
+        )
+        yield self._activity(
+            state,
+            "verifying",
+            "Running final verification and tests.",
+            tool="verifier",
+            status="verifying",
+        )
         async for event in self._final_verification(state, provider, model, project):
             yield event
         yield _event(
@@ -725,6 +1361,14 @@ class BuildEngine:
             phase["status"] = BLOCKED
             phase["last_error"] = str(exc)
             self._save(state)
+            yield self._activity(
+                state,
+                "error",
+                str(exc),
+                phase=phase,
+                tool="workspace",
+                status="blocked",
+            )
             yield _event("error", message=str(exc))
             return
 
@@ -757,8 +1401,16 @@ class BuildEngine:
             else f"Agent {profile.get('name')} is not available: {profile.get('message')}"
         )
         yield self._log(state, "agent", channel_note)
+        yield self._activity(
+            state,
+            "inspecting_agent",
+            channel_note,
+            phase=phase,
+            tool=str(profile.get("name") or "agent"),
+            status="running",
+        )
 
-        failure_context = ""
+        failure_context = str(phase.pop("recovery_context", "") or "")
         phase_prompt = ""
         attempt = 0
         while True:
@@ -778,6 +1430,22 @@ class BuildEngine:
             retries = state.setdefault("retry_counts", {})
             retries[str(phase["id"])] = attempt - 1
             self._save(state)
+            if attempt > 1:
+                yield self._status(
+                    state,
+                    "retrying",
+                    f"Retrying phase {phase.get('id')} (attempt {attempt}/{self.max_attempts}).",
+                )
+                yield self._activity(
+                    state,
+                    "retrying",
+                    f"Retrying phase '{phase.get('name')}' after a failed verification "
+                    f"(attempt {attempt}/{self.max_attempts}).",
+                    phase=phase,
+                    tool=str(profile.get("name") or "agent"),
+                    status="retrying",
+                    retry={"attempt": attempt, "max": self.max_attempts},
+                )
             yield _event(
                 "phase",
                 phase_id=phase["id"],
@@ -792,6 +1460,16 @@ class BuildEngine:
                 state,
                 "planner",
                 f"Phase {phase['id']} attempt {attempt}/{self.max_attempts}: generating the execution prompt.",
+            )
+            yield self._activity(
+                state,
+                "generating_prompt",
+                f"Generating the execution instructions for phase '{phase.get('name')}' "
+                f"(attempt {attempt}/{self.max_attempts}).",
+                phase=phase,
+                tool="planner",
+                status="running",
+                retry={"attempt": attempt, "max": self.max_attempts},
             )
 
             result: dict[str, Any] = {}
@@ -811,6 +1489,19 @@ class BuildEngine:
                     phase_id=phase["id"],
                     prompt=phase_prompt,
                     attempt=attempt,
+                )
+                prompt_tool = (
+                    (profile.get("capabilities") or {}).get("prompt_tools") or [""]
+                )[0]
+                yield self._activity(
+                    state,
+                    "executing",
+                    f"Executing phase '{phase.get('name')}' with "
+                    f"{profile.get('name') if profile.get('can_prompt') else 'the RepoPilot workspace executor'}.",
+                    phase=phase,
+                    files=phase.get("files") or [],
+                    tool=prompt_tool if profile.get("can_prompt") else "workspace executor",
+                    status="running",
                 )
                 if profile.get("can_prompt"):
                     yield self._log(
@@ -836,10 +1527,42 @@ class BuildEngine:
                     "agent",
                     f"Execution result received from {source} (reported status: {result['status']}).",
                 )
+                yield self._activity(
+                    state,
+                    "applying_changes",
+                    f"Validating and applying the change set returned by {source}.",
+                    phase=phase,
+                    files=[str(item) for item in result.get("claimed_files") or []],
+                    tool=source,
+                    status="running",
+                )
                 applied = await asyncio.to_thread(
                     self._apply_changes, workspace, result, state
                 )
                 if applied.get("applied"):
+                    changed = [
+                        *(applied.get("created") or []),
+                        *(applied.get("modified") or []),
+                        *(applied.get("deleted") or []),
+                    ]
+                    yield self._activity(
+                        state,
+                        "file_change",
+                        f"Applied {len(changed)} file change(s) for phase '{phase.get('name')}'.",
+                        phase=phase,
+                        files=[str(item) for item in changed],
+                        tool=source,
+                        status="completed",
+                    )
+                    yield _event(
+                        "activity",
+                        phase_id=phase["id"],
+                        status="completed",
+                        action="file_change",
+                        created=applied.get("created") or [],
+                        modified=applied.get("modified") or [],
+                        deleted=applied.get("deleted") or [],
+                    )
                     try:
                         project = await asyncio.to_thread(self.indexer.rescan, project["id"])
                     except Exception as exc:  # a rescan failure must not fake success
@@ -866,7 +1589,24 @@ class BuildEngine:
                 last_error = str(applied["error"])
                 result.setdefault("errors", []).append(last_error)
 
+            yield self._activity(
+                state,
+                "running_tests",
+                "Running the project's detected test suite.",
+                phase=phase,
+                tool="test runner",
+                status="running",
+            )
             tests = await self._run_tests(project, state)
+            yield self._activity(
+                state,
+                "checking_tests",
+                f"Test run finished with status: {tests.get('status') or 'not run'}.",
+                phase=phase,
+                files=[str(item) for item in tests.get("files") or []],
+                tool="test runner",
+                status="error" if str(tests.get("status") or "") == "failed" else "completed",
+            )
             evidence = self._evidence(project, result, applied, tests, workspace)
             if last_error and last_error not in (result.get("errors") or []):
                 result.setdefault("errors", []).append(last_error)
@@ -888,6 +1628,14 @@ class BuildEngine:
             )
 
             yield self._log(state, "planner", "Verifying the observed result.")
+            yield self._activity(
+                state,
+                "verifying",
+                f"Verifying the observed changes and test evidence for phase '{phase.get('name')}'.",
+                phase=phase,
+                tool="verifier",
+                status="verifying",
+            )
             verification = await self._verify_phase(state, phase, result, evidence, provider, model)
             for event in self._take_retry_events():
                 yield event
@@ -963,6 +1711,18 @@ class BuildEngine:
                 yield self._log(
                     state, "success", f"Phase {phase['id']} verified complete."
                 )
+                yield self._activity(
+                    state,
+                    "completed",
+                    f"Phase '{phase.get('name')}' verified complete.",
+                    phase=phase,
+                    files=[
+                        *(applied.get("created") or []),
+                        *(applied.get("modified") or []),
+                    ],
+                    tool="verifier",
+                    status="completed",
+                )
                 async for event in self._maybe_phase_report(state, phase, result, applied, verification):
                     yield event
                 return
@@ -997,6 +1757,15 @@ class BuildEngine:
                     "error",
                     f"Phase {phase['id']} is blocked after {attempt} attempt(s): {failure_context[:300]}",
                 )
+                yield self._activity(
+                    state,
+                    "blocked",
+                    f"Phase '{phase.get('name')}' is blocked after {attempt} attempt(s): "
+                    f"{failure_context[:500]}",
+                    phase=phase,
+                    tool="verifier",
+                    status="blocked",
+                )
                 return
             self._save(state)
             yield _event(
@@ -1013,6 +1782,15 @@ class BuildEngine:
                 state,
                 "error",
                 f"Phase {phase['id']} attempt {attempt} did not verify; revising the prompt.",
+            )
+            yield self._activity(
+                state,
+                "retrying",
+                f"Phase attempt {attempt} did not verify: {failure_context[:500]}",
+                phase=phase,
+                tool="planner",
+                status="retrying",
+                retry={"attempt": attempt + 1, "max": self.max_attempts},
             )
 
     # -- prompt generation -------------------------------------------------
@@ -1078,15 +1856,141 @@ class BuildEngine:
         project: dict[str, Any],
     ) -> tuple[str, str]:
         if profile.get("can_prompt"):
-            text = await asyncio.to_thread(
-                self.agent.send_prompt,
-                str(profile.get("key") or ""),
-                prompt,
-                profile,
+            key = str(profile.get("key") or "")
+            self._pending_events.append(
+                self._activity(
+                    state,
+                    "sending_prompt",
+                    f"Sending the phase prompt through the {profile.get('name')} MCP tool.",
+                    phase=phase,
+                    tool=key,
+                    status="running",
+                )
             )
-            return f"mcp:{profile.get('key')}", text
+            try:
+                text = await asyncio.to_thread(
+                    self.agent.send_prompt, key, prompt, profile
+                )
+                return f"mcp:{key}", text
+            except MCPAgentError as exc:
+                # MCP prompt tools can perform writes before a transport drops,
+                # so never blindly repeat the same request. Re-establish and
+                # rediscover once, then let the workspace executor inspect the
+                # current on-disk state and continue without duplicating work.
+                if exc.category in {"permission", "authentication", "configuration"}:
+                    raise
+                state["recovery"] = {
+                    "status": "recovering",
+                    "category": str(exc.category),
+                    "message": str(exc),
+                    "at": now_iso(),
+                }
+                self._pending_events.append(
+                    self._log(
+                        state,
+                        "warn",
+                        f"MCP tool failed ({exc.category}): {exc}. Recovering without replaying the tool request.",
+                    )
+                )
+                self._pending_events.append(
+                    self._activity(
+                        state,
+                        "recovering",
+                        f"MCP tool failed ({exc.category}): {exc}. Recovering without replaying the request.",
+                        phase=phase,
+                        tool=key,
+                        status="recovering",
+                    )
+                )
+                if exc.category in {
+                    "disconnected", "timeout", "server_unavailable", "handshake",
+                    "tool_discovery", "unknown",
+                }:
+                    connections = self.agent.connections
+                    reconnect = getattr(connections, "reconnect", None)
+                    if callable(reconnect):
+                        self._pending_events.append(
+                            self._log(state, "warn", f"Reconnecting to MCP agent {key} and rediscovering tools.")
+                        )
+                        try:
+                            result = await asyncio.to_thread(reconnect, key)
+                            refreshed = await asyncio.to_thread(
+                                self.agent.profile, key, False
+                            )
+                            state["agent"] = {
+                                "id": key,
+                                "name": refreshed.get("name"),
+                                "status": refreshed.get("status"),
+                                "capabilities": refreshed.get("capabilities"),
+                                "message": refreshed.get("message") or getattr(result, "message", ""),
+                                "source": refreshed.get("source"),
+                            }
+                            recovered = bool(getattr(result, "ok", False) and refreshed.get("available"))
+                            state["recovery"] = {
+                                "status": "recovered" if recovered else "recovering",
+                                "message": str(
+                                    "MCP reconnected and tools rediscovered."
+                                    if recovered
+                                    else getattr(result, "message", "MCP reconnect did not restore the agent.")
+                                ),
+                                "at": now_iso(),
+                            }
+                            self._pending_events.append(
+                                self._log(
+                                    state,
+                                    "success" if recovered else "warn",
+                                    "MCP reconnected and tools rediscovered. Continuing from the current workspace state."
+                                    if recovered
+                                    else f"MCP reconnect did not restore the agent ({getattr(result, 'message', 'unavailable')}). Continuing with the workspace executor.",
+                                )
+                            )
+                            self._pending_events.append(
+                                self._activity(
+                                    state,
+                                    "recovered" if recovered else "recovering",
+                                    "MCP reconnected and tools rediscovered. Continuing from the current workspace state."
+                                    if recovered
+                                    else "MCP reconnect did not restore the agent; continuing with the workspace executor.",
+                                    phase=phase,
+                                    tool=key,
+                                    status="running" if recovered else "recovering",
+                                )
+                            )
+                        except Exception as reconnect_error:
+                            state["recovery"] = {
+                                "status": "failed",
+                                "message": str(reconnect_error),
+                                "at": now_iso(),
+                            }
+                            self._pending_events.append(
+                                self._log(state, "warn", f"MCP reconnect failed: {reconnect_error}. Continuing with the workspace executor.")
+                            )
+                            self._pending_events.append(
+                                self._activity(
+                                    state,
+                                    "recovering",
+                                    f"MCP reconnect failed: {reconnect_error}. Continuing with the workspace executor.",
+                                    phase=phase,
+                                    tool=key,
+                                    status="recovering",
+                                )
+                            )
+                self._pending_events.append(
+                    self._log(state, "agent", "Continuing this phase with RepoPilot's workspace executor; it will inspect current files before proposing changes.")
+                )
 
         files = self._files_in_scope(project, phase)
+        self._pending_events.append(
+            self._activity(
+                state,
+                "file_read",
+                "Reading the phase files from the project workspace.",
+                phase=phase,
+                files=list(files),
+                tool="workspace",
+                status="running",
+            )
+        )
         observed = self._observed_state(project)
         request = execution_request(
             prompt,
@@ -1537,6 +2441,13 @@ class BuildEngine:
         plan = state.get("plan") or {}
         phases = list(plan.get("phases") or [])
         yield self._log(state, "planner", "Running final verification.")
+        yield self._activity(
+            state,
+            "final_verification",
+            "Refreshing the project index and running final tests.",
+            tool="verifier",
+            status="verifying",
+        )
         refreshed = project
         try:
             refreshed = await asyncio.to_thread(self.indexer.rescan, project["id"])
@@ -1544,6 +2455,13 @@ class BuildEngine:
             yield self._log(state, "error", f"Project rescan failed during final verification: {exc}")
 
         tests = await self._run_tests(refreshed, state)
+        yield self._activity(
+            state,
+            "final_tests",
+            f"Final test run finished with status: {tests.get('status') or 'not run'}.",
+            tool="test runner",
+            status="error" if str(tests.get("status") or "") == "failed" else "completed",
+        )
         files = state.get("files") or {}
         root = str(refreshed.get("root_path") or project.get("root_path") or "")
         syntax = await asyncio.to_thread(self._syntax_check, root, files)
@@ -1664,6 +2582,32 @@ class BuildEngine:
             verdict["errors"] = list(dict.fromkeys([*verdict.get("errors", []), *failures]))
             if verdict["status"] == "completed":
                 verdict["status"] = "completed_with_issues"
+
+        # Work that is still unfinished is never reported as success. If the
+        # loop had to stop on a blocked/failed dependency, preserve that real
+        # terminal reason instead of presenting a misleading partial success.
+        terminal_status = str(state.get("terminal_status") or "").strip().lower()
+        if terminal_status in {"blocked", "failed"}:
+            verdict["status"] = terminal_status
+            verdict["summary"] = str(
+                state.get("terminal_reason") or verdict.get("summary") or ""
+            )
+        elif not finished_all and verdict["status"] not in {"blocked", "failed"}:
+            verdict["status"] = "blocked" if any_completed else "failed"
+        if not finished_all and not verdict.get("incomplete_requirements"):
+            verdict["incomplete_requirements"] = [
+                f"{item['id']}: {item['name']} ({item['status']})" for item in unfinished
+            ]
+
+        yield self._status(state, "completing", "Finalizing the verified build result.")
+        yield self._activity(
+            state,
+            "completing",
+            f"Finalizing build result: {STATUS_LABELS.get(verdict['status'], verdict['status'])}.",
+            tool="verifier",
+            status="completed" if verdict["status"] in {"completed", "completed_with_issues"} else "error",
+        )
+
         verdict["tests"] = tests
         verdict["syntax"] = syntax
         verdict["files"] = files
@@ -1679,6 +2623,11 @@ class BuildEngine:
             "status": verdict["status"],
         }
         self._save(state)
+        yield self._status(
+            state,
+            verdict["status"],
+            str(verdict.get("summary") or "Build finished."),
+        )
         yield _event(
             "verification",
             phase_id="",
@@ -1691,7 +2640,16 @@ class BuildEngine:
             status=verdict["status"],
         )
         yield self._log(
-            state, "success", f"Final status: {STATUS_LABELS.get(verdict['status'], verdict['status'])}."
+            state,
+            "success" if verdict["status"] in {"completed", "completed_with_issues"} else "error",
+            f"Final status: {STATUS_LABELS.get(verdict['status'], verdict['status'])}.",
+        )
+        yield self._activity(
+            state,
+            "finished",
+            f"Build finished with status: {STATUS_LABELS.get(verdict['status'], verdict['status'])}.",
+            tool="engine",
+            status="completed" if verdict["status"] in {"completed", "completed_with_issues"} else "error",
         )
 
         config = state.get("config") or {}

@@ -33,7 +33,7 @@ def test_main_window_builds_all_pages(qapp, tmp_path):
         assert window.stack.indexOf(window.terminal_page) >= 0
         assert "terminal" in window._pages
         assert "build" not in window._pages
-        assert not window.sidebar.isHidden()
+        assert window.sidebar.isHidden()
         assert window.icon_rail.isHidden()
         assert "testing" not in window._pages
         assert len(ctx.db.list_providers()) == 11
@@ -48,12 +48,12 @@ def test_main_window_builds_all_pages(qapp, tmp_path):
         window.close()
 
 
-def test_default_appearance_is_light(qapp):
+def test_default_appearance_is_dark(qapp):
     from repopilot.defaults import DEFAULT_SETTINGS
     from ui import theme
 
-    assert DEFAULT_SETTINGS["theme_mode"] == "light"
-    assert theme.theme_mode() == "light"
+    assert DEFAULT_SETTINGS["theme_mode"] == "dark"
+    assert theme.theme_mode() == "dark"
 
 
 def test_message_widget_renders_markdown_and_code(qapp):
@@ -136,26 +136,29 @@ def test_mode_selection_changes_accent_but_keeps_one_placeholder(qapp):
         composer.deleteLater()
 
 
-def test_sidebar_exposes_settings_and_mcp(qapp, tmp_path):
+def test_chat_corner_settings_button_sits_bottom_left(qapp, tmp_path):
+    from ui.chat_page import ChatPage
     from ui.context import build_context
-    from ui.sidebar import Sidebar
 
     ctx = build_context(tmp_path / "corner.db")
-    sidebar = Sidebar()
+    page = ChatPage(ctx)
     opened: list[str] = []
-    sidebar.settings_requested.connect(lambda: opened.append("general"))
-    sidebar.mcp_requested.connect(lambda: opened.append("mcp"))
+    page.settings_requested.connect(opened.append)
     try:
-        sidebar.show()
+        page.resize(1000, 700)
+        page.show()
         qapp.processEvents()
-        assert sidebar.settings_button.isVisible()
-        assert sidebar.mcp_button.isVisible()
-        assert sidebar.terminal_button.isVisible()
-        sidebar.settings_button.click()
-        sidebar.mcp_button.click()
+        assert page.settings_button.isVisible()
+        assert page.settings_button.x() == 14
+        assert page.settings_button.y() == page.height() - 44
+        assert page.mcp_button.isVisible()
+        assert page.mcp_button.x() == 14
+        assert page.mcp_button.y() == page.height() - 80
+        page.settings_button.click()
+        page.mcp_button.click()
         assert opened == ["general", "mcp"]
     finally:
-        sidebar.deleteLater()
+        page.deleteLater()
 
 
 def test_activity_states_follow_real_lifecycle(qapp):
@@ -213,6 +216,7 @@ def test_settings_window_categories(qapp, tmp_path):
         assert set(window.pages) == {
             "providers",
             "mcp",
+            "models",
             "appearance",
             "general",
             "git",
@@ -221,8 +225,8 @@ def test_settings_window_categories(qapp, tmp_path):
             "advanced",
             "about",
         }
-        window.show_category("mcp")
-        assert window.stack.currentWidget() is window.scrolls["mcp"]
+        window.show_category("models")
+        assert window.stack.currentWidget() is window.scrolls["models"]
         window.show_category("appearance")
         assert window.stack.currentWidget() is window.scrolls["appearance"]
     finally:

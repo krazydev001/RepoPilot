@@ -103,19 +103,23 @@ def test_setup_requires_a_key_and_custom_endpoint(qapp, tmp_path, monkeypatch):
         page.deleteLater()
 
 
-def test_setup_has_no_bypass_controls(qapp, tmp_path):
+def test_setup_has_a_bottom_left_settings_button(qapp, tmp_path):
     from ui.context import build_context
     from ui.setup_page import SetupPage
 
-    ctx = build_context(tmp_path / "setup-bypass.db")
+    ctx = build_context(tmp_path / "settings-corner.db")
     page = SetupPage(ctx)
+    opened: list[bool] = []
+    page.settings_requested.connect(lambda: opened.append(True))
     try:
         page.resize(900, 600)
         page.show()
         qapp.processEvents()
-        assert not hasattr(page, "settings_button")
-        assert not hasattr(page, "skip_button")
-        assert page.start_button.isVisible()
+        assert page.settings_button.isVisible()
+        assert page.settings_button.x() == 14
+        assert page.settings_button.y() == page.height() - 44
+        page.settings_button.click()
+        assert opened == [True]
     finally:
         page.deleteLater()
 
@@ -158,7 +162,7 @@ def test_skipping_setup_returns_to_the_workspace(qapp, tmp_path):
     window = MainWindow(ctx)
     try:
         window.show_setup()
-        window.setup_page.skipped.emit()
+        window.setup_page.skip_button.click()
         assert window.root_stack.currentWidget() is window.stack
         assert ctx.setting("setup_dismissed") == "1"
     finally:

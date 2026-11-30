@@ -24,7 +24,19 @@ from repopilot.build_plan import (
 )
 
 # Sessions in these states are expected to have a live worker driving them.
-ACTIVE_STATUSES = ("planning", "running")
+ACTIVE_STATUSES = (
+    "queued",
+    "initializing",
+    "analyzing",
+    "planning",
+    "running",
+    "executing",
+    "verifying",
+    "completing",
+    "waiting",
+    "retrying",
+    "recovering",
+)
 
 # These states are final: the UI must never show a spinner for them.
 FINAL_STATUSES = (
@@ -80,8 +92,18 @@ def tone(session: dict[str, Any] | None) -> str:
         return "blocked"
     if status in {"paused", "stopped"}:
         return "paused"
-    if status == "planning":
-        return "planning"
+    if status in {
+        "queued",
+        "initializing",
+        "analyzing",
+        "planning",
+        "executing",
+        "verifying",
+        "completing",
+    }:
+        return "processing"
+    if status in {"waiting", "retrying", "recovering"}:
+        return "processing"
     if status == "running":
         return "running"
     return "idle"
@@ -149,7 +171,7 @@ def progress_line(session: dict[str, Any] | None) -> str:
     if summary["attempt"]:
         parts.append(f"attempt {summary['attempt']}")
     status = str((session or {}).get("status") or "")
-    if status in {"planning", "running"} and not summary["current_name"]:
+    if status in ACTIVE_STATUSES and not summary["current_name"]:
         parts.append(status_label(status))
     return " · ".join(part for part in parts if part)
 
@@ -320,6 +342,24 @@ def event_entry(
         text = f"Agent {payload.get('name') or 'unknown'} · {payload.get('status') or 'unknown'}"
         if payload.get("message"):
             text += f" · {payload['message']}"
+    elif kind == "activity":
+        text = str(payload.get("message") or payload.get("action") or "Agent activity")
+        paths = [
+            str(path)
+            for key in ("files", "created", "modified", "deleted")
+            for path in (payload.get(key) or [])
+            if str(path).strip()
+        ]
+        if paths:
+            text += " · " + ", ".join(dict.fromkeys(paths))
+        if payload.get("tool"):
+            text += f" · tool {payload['tool']}"
+        if payload.get("status") == "completed":
+            level = "success"
+        elif payload.get("status") in {"error", "blocked", "failed"}:
+            level = "error"
+        elif payload.get("status") in {"retrying", "recovering"} or payload.get("action") == "retrying":
+            level = "warn"
     elif kind == "log":
         text = str(payload.get("message") or "")
         level = str(payload.get("level") or "info")
@@ -328,11 +368,20 @@ def event_entry(
         elif level not in {"error", "success"}:
             level = "info"
     elif kind == "files":
+        created = payload.get("created") or []
+        modified = payload.get("modified") or []
+        deleted = payload.get("deleted") or []
         text = (
-            f"Changes · {len(payload.get('created') or [])} created · "
-            f"{len(payload.get('modified') or [])} modified · "
-            f"{len(payload.get('deleted') or [])} deleted"
+            f"Changes · {len(created)} created · {len(modified)} modified · "
+            f"{len(deleted)} deleted"
         )
+        details = [
+            f"{action}: {', '.join(paths)}"
+            for paths, action in ((created, "created"), (modified, "modified"), (deleted, "deleted"))
+            if paths
+        ]
+        if details:
+            text += " · " + " · ".join(details)
         if payload.get("rejected"):
             text += f" · rejected: {payload['rejected']}"
             level = "error"
@@ -384,3 +433,37 @@ def elapsed_label(session: dict[str, Any] | None, now: datetime | None = None) -
     if current.tzinfo is None:
         current = current.replace(tzinfo=timezone.utc)
     return _format_seconds((current - start).total_seconds())
+
+
+def activity_state(session: dict[str, Any] | None) -> dict[str, Any]:
+    """Normalise persisted activity plus real phase counts for the UI."""
+
+    activity = dict((session or {}).get("activity") or {})
+    summary = progress_summary(session)
+    counts = summary.get("counts") or {}
+    activity_started = _parse_time(activity.get("started_at"))
+    duration = ""
+    if activity_started is not None:
+        end = (
+            _parse_time((session or {}).get("updated_at"))
+            if is_final(session)
+            else None
+        ) or datetime.now(timezone.utc)
+        duration = _format_seconds(max(0.0, (end - activity_started).total_seconds()))
+    return {
+        "task": str(activity.get("task") or (session or {}).get("task") or ""),
+        "phase_id": str(activity.get("phase_id") or ""),
+        "phase_name": str(activity.get("phase_name") or summary.get("current_name") or ""),
+        "action": str(activity.get("action") or ""),
+        "message": str(activity.get("message") or ""),
+        "files": [str(item) for item in activity.get("files") or []],
+        "tool": str(activity.get("tool") or ""),
+        "status": str(activity.get("status") or ""),
+        "retry": dict(activity.get("retry") or {}),
+        "duration": duration,
+        "completed": int(counts.get(COMPLETED, 0)),
+        "pending": int(counts.get(PENDING, 0)),
+        "failed": int(counts.get(FAILED, 0) + counts.get(BLOCKED, 0)),
+        "total": int(summary.get("total") or 0),
+        "current_index": int(summary.get("current_index") or 0),
+    }

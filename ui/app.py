@@ -65,7 +65,7 @@ def run(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    theme.set_theme_mode(ctx.setting("theme_mode", "light"))
+    theme.set_theme_mode(ctx.setting("theme_mode", "dark"))
     theme.set_dynamic_accents(
         ctx.setting("dynamic_accents", "true").strip().lower() != "false"
     )

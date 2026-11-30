@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from repopilot.providers.base import ProviderError
 from repopilot.providers.registry import get_adapter, key_is_optional
 
 from .context import AppContext
@@ -157,29 +156,7 @@ async def discover_models(ctx: AppContext, provider_id: str) -> list[dict[str, A
             )
         raise
     adapter = get_adapter(provider, key)
-    try:
-        models = await adapter.list_models()
-    except ProviderError as exc:
-        # Provide helpful messages based on the error code
-        code = exc.code or ""
-        msg = str(exc)
-        if code == "network_error":
-            msg = (
-                f"No Ollama detected on your computer. "
-                f"Make sure Ollama is installed and running at {provider.get('base_url', 'http://localhost:11434')}. "
-                f"Install from https://ollama.com and restart RepoPilot."
-            )
-        elif code == "not_found":
-            msg = (
-                f"Ollama is running but no models were found. "
-                f"Pull a model first with: `ollama pull <model_name>`"
-            )
-        elif code == "provider_down":
-            msg = (
-                f"Ollama appears to be down. "
-                f"Make sure the Ollama service is running."
-            )
-        raise ModelDiscoveryError(msg) from exc
+    models = await adapter.list_models()
     payload = [model.as_dict() for model in models]
     store_models(ctx, provider_id, payload)
     config = dict(provider.get("config") or {})

@@ -218,20 +218,6 @@ class BuildConfigDialog(QDialog):
 
     def _load_providers(self) -> None:
         providers = self.ctx.enabled_providers()
-        # Move Ollama to the front if available
-        ollama_provider = None
-        other_providers = []
-        for provider in providers:
-            if str(provider.get("kind") or "") == "ollama":
-                ollama_provider = provider
-            else:
-                other_providers.append(provider)
-        providers = ([ollama_provider] if ollama_provider else []) + other_providers
-
-        self.provider_combo.blockSignals(True)
-        self.provider_combo.clear()
-        for provider in providers:
-            self.provider_combo.addItem(str(provider["name"]), str(provider["id"]))
         selected = str(self._values.get("planner_provider_id") or "")
         if not selected:
             active, _model = self.ctx.active_model()

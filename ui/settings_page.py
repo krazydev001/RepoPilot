@@ -7,10 +7,12 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
     QHBoxLayout,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
+from repopilot.config import CONTEXT_CHARS
 from repopilot.defaults import DEFAULT_MODE, MODE_LABELS, MODES
 
 from .context import AppContext
@@ -25,7 +27,18 @@ from .widgets import (
     ToggleSwitch,
 )
 
-DEFAULTS = {"task_mode": DEFAULT_MODE, "auto_scan": True}
+DEFAULTS = {
+    "task_mode": DEFAULT_MODE,
+    "auto_scan": True,
+    "context_chars": CONTEXT_CHARS,
+}
+
+# Keep the same floor as ContextEngine.select() so a saved value is always
+# usable. The ceiling is generous enough for large repositories while still
+# preventing an accidental multi-million-character request.
+CONTEXT_MIN = 4_000
+CONTEXT_MAX = 400_000
+CONTEXT_STEP = 1_000
 
 
 class SettingsPage(QWidget):
@@ -69,6 +82,18 @@ class SettingsPage(QWidget):
         self.auto_scan_check = ToggleSwitch()
         self.auto_scan_check.setAccessibleName("Re-index a project when it is re-attached")
         form.addRow("Re-index on re-attach", self.auto_scan_check)
+
+        self.context_spin = QSpinBox()
+        self.context_spin.setRange(CONTEXT_MIN, CONTEXT_MAX)
+        self.context_spin.setSingleStep(CONTEXT_STEP)
+        self.context_spin.setSuffix(" chars")
+        self.context_spin.setMinimumWidth(180)
+        self.context_spin.setAccessibleName("Project context budget")
+        self.context_spin.setToolTip(
+            "Maximum characters of project context attached to each chat request. "
+            f"Allowed range: {CONTEXT_MIN:,}–{CONTEXT_MAX:,}."
+        )
+        form.addRow("Context budget", self.context_spin)
         workspace_layout.addLayout(form)
         layout.addWidget(workspace)
 
@@ -91,11 +116,15 @@ class SettingsPage(QWidget):
         mode = self.ctx.task_mode() or DEFAULT_MODE
         index = self.default_mode_combo.findData(mode)
         self.default_mode_combo.setCurrentIndex(max(0, index))
+        self.context_spin.setValue(
+            self.ctx.setting_int("context_chars", DEFAULTS["context_chars"])
+        )
 
     def save(self) -> None:
         values = {
             "task_mode": str(self.default_mode_combo.currentData() or DEFAULT_MODE),
             "auto_scan": "true" if self.auto_scan_check.isChecked() else "false",
+            "context_chars": str(self.context_spin.value()),
         }
         try:
             self.ctx.db.set_settings(values)
@@ -109,4 +138,5 @@ class SettingsPage(QWidget):
         self.auto_scan_check.setChecked(DEFAULTS["auto_scan"])
         index = self.default_mode_combo.findData(DEFAULTS["task_mode"])
         self.default_mode_combo.setCurrentIndex(max(0, index))
+        self.context_spin.setValue(DEFAULTS["context_chars"])
         self.save()

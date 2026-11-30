@@ -929,6 +929,9 @@ class MCPPage(QWidget):
 
         states = {str(state["key"]): state for state in self.ctx.mcp.connector_states()}
         enabled = self.ctx.mcp.enabled()
+        switch_busy = bool(
+            self._connector_task is not None and self._connector_task.isRunning()
+        )
         connected_count = 0
         colors = {
             "connected": theme.SUCCESS,
@@ -988,7 +991,11 @@ class MCPPage(QWidget):
             message = str(result.get("message") or state.get("error") or "").strip()
             suggestion = str(result.get("suggestion") or "").strip()
 
-            labels["status"].setText(status.replace("_", " ").title())
+            active = bool(state.get("active"))
+            status_text = status.replace("_", " ").title()
+            if active and status == "connected":
+                status_text = "Connected · Active agent"
+            labels["status"].setText(status_text)
             labels["status"].setStyleSheet(f"font-size: 8pt; color: {color};")
             meta = f"{len(tools)} tool{'s' if len(tools) != 1 else ''}"
             meta += f" · last success {last_success}" if last_success else " · no handshake yet"
@@ -1012,7 +1019,7 @@ class MCPPage(QWidget):
             client = next((item for item in CLIENTS if item["key"] == key), None)
             client_name = str(client["name"]) if client else key
             for action, button in self._connector_buttons.get(key, {}).items():
-                allowed = enabled and not busy_key and not self._busy
+                allowed = enabled and not busy_key and not switch_busy and not self._busy
                 if action == "test" and missing:
                     allowed = False
                     button.setToolTip(
@@ -1188,12 +1195,9 @@ class MCPPage(QWidget):
             self._set_result("MCP server disabled. Local clients can no longer call it.", theme.MUTED)
         else:
             self.ctx.mcp.set_enabled(True)
-            # Auto-start HTTP server if not already running
-            if self.ctx.mcp.transport() == "http" and not self.ctx.mcp.is_running():
+            if self.ctx.mcp.transport() == "http":
                 ok, message = self.ctx.mcp.start()
                 self._set_result(message, theme.SUCCESS if ok else theme.DANGER)
-            elif self.ctx.mcp.transport() == "http" and self.ctx.mcp.is_running():
-                self._set_result("MCP Server is already running.", theme.SUCCESS)
             else:
                 self._set_result(
                     "MCP enabled. STDIO is ready; clients launch the server on demand.",
@@ -1269,10 +1273,7 @@ class MCPPage(QWidget):
         if not self.ctx.mcp.enabled():
             QMessageBox.information(self, "MCP disabled", "Enable the MCP server first.")
             return
-        if not self.ctx.mcp.is_running():
-            QMessageBox.information(self, "MCP not running", "Start the MCP server before testing the connection.")
-            return
-        self._set_busy(True, "Testing MCP connection…")
+        self._set_busy(True, "Connecting with the official MCP client…")
         task = MCPTestWorker(self.ctx, self.ctx.mcp.transport(), self)
         task.done.connect(self._test_done)
         task.finished.connect(lambda: self._clear_task(task))
@@ -1281,12 +1282,11 @@ class MCPPage(QWidget):
 
     def _test_done(self, result: dict[str, Any]) -> None:
         ok = bool(result.get("ok"))
-        message = str(result.get("message") or "MCP test completed.")
+        text = str(result.get("message") or "MCP test completed.")
         tools = result.get("tools") or []
         if tools:
-            message += f"\n{len(tools)} tools available: " + ", ".join(str(item) for item in tools)
-        self._set_result(message, theme.SUCCESS if ok else theme.DANGER)
-        self._set_busy(False)
+            text += f"\n{len(tools)} tools: " + ", ".join(str(item) for item in tools)
+        self._set_result(text, theme.SUCCESS if ok else theme.DANGER)
         self._refresh_status()
         self._refresh_logs()
 

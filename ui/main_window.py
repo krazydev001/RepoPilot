@@ -53,16 +53,6 @@ class MCPAutostartWorker(QThread):
         self.done.emit(ok, message)
 
 
-class PanelBackdrop(QWidget):
-    """Dimmed layer behind centred in-window panels such as Settings."""
-
-    clicked = Signal()
-
-    def mousePressEvent(self, event) -> None:  # noqa: ANN001 - Qt event
-        self.clicked.emit()
-        super().mousePressEvent(event)
-
-
 class MainWindow(QMainWindow):
     def __init__(self, ctx: AppContext) -> None:
         super().__init__()
@@ -96,22 +86,13 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        # Dimmed layer used by in-window panels (Settings) so they open in the
-        # middle of the workspace instead of as a separate top-level window.
-        self._panel_backdrop = PanelBackdrop(central)
-        self._panel_backdrop.setObjectName("PanelBackdrop")
-        self._panel_backdrop.setAttribute(
-            Qt.WidgetAttribute.WA_StyledBackground, True
-        )
-        self._panel_backdrop.hide()
-        self._panel_backdrop.clicked.connect(self._close_settings_panel)
-
-        # Persistent left taskbar: navigation, projects and chat history.
-        # The legacy icon rail remains as a hidden compatibility object; the
-        # full sidebar is the actual left navigation surface.
+        # The minimal shell has no navigation panes. Sidebar and rail stay
+        # available as hidden, non-visual state for conversation/project lists;
+        # the workspace stack is the entire window.
         self.icon_rail = IconRail()
         self.icon_rail.hide()
         self.sidebar = Sidebar()
+        self.sidebar.hide()
         self.stack = QStackedWidget()
         self.shell = self.stack
         # Setup sits in front of the workspace until a provider is usable. The
@@ -123,11 +104,7 @@ class MainWindow(QMainWindow):
         self.root_stack.addWidget(self.setup_page)
         self.root_stack.addWidget(self.stack)
         self.root_stack.setCurrentWidget(self.stack)
-        layout.addWidget(self.sidebar)
         layout.addWidget(self.root_stack)
-        # The sidebar is part of the workspace only: the setup screen should be
-        # a quiet, full-width first-run page without the left taskbar.
-        self.root_stack.currentChanged.connect(self._sync_sidebar_visibility)
         self.setCentralWidget(central)
 
         self.chat_page = ChatPage(ctx)
@@ -202,7 +179,6 @@ class MainWindow(QMainWindow):
         self.sidebar.conversation_renamed.connect(self.rename_conversation)
         self.sidebar.nav_requested.connect(self.show_page)
         self.sidebar.settings_requested.connect(lambda: self.open_settings("general"))
-        self.sidebar.mcp_requested.connect(lambda: self.open_settings("mcp"))
         self.sidebar.pc_info_requested.connect(self.show_pc_info)
         self.sidebar.providers_requested.connect(lambda: self.open_settings("providers"))
         self.sidebar.project_requested.connect(lambda: self.show_page("projects"))
@@ -297,9 +273,6 @@ class MainWindow(QMainWindow):
 
     def _setup_finished(self) -> None:
         self._providers_changed()
-        provider_id, model = self.ctx.db.selected_model()
-        if provider_id:
-            self.chat_page.refresh_models(provider_id, model)
         self.root_stack.setCurrentWidget(self.stack)
         self.chat_page._set_header()
         toast_message(self, "RepoPilot is ready.")
@@ -492,56 +465,17 @@ class MainWindow(QMainWindow):
 
     def open_settings(self, category: str = "general") -> None:
         if self.settings_window is None:
-            window = SettingsWindow(self.ctx, self.centralWidget())
+            window = SettingsWindow(self.ctx, self)
             window.providers_changed.connect(self._providers_changed)
             window.settings_changed.connect(self._settings_changed)
             window.appearance_changed.connect(self._appearance_changed)
             window.projects_changed.connect(self._projects_changed_from_settings)
             window.open_git_requested.connect(self._open_git)
             self.settings_window = window
-        self._show_settings_panel(category)
-
-    def _show_settings_panel(self, category: str) -> None:
-        """Open Settings as a rounded panel centred inside the workspace."""
-
-        panel = self.settings_window
-        if panel is None:
-            return
-        central = self.centralWidget()
-        self._panel_backdrop.setGeometry(central.rect())
-        self._panel_backdrop.setStyleSheet(
-            f"background-color: {theme.with_alpha('#000000', 120)};"
-        )
-        self._panel_backdrop.show()
-        self._panel_backdrop.raise_()
-        panel.show_category(category)
-        self._center_settings_panel()
-        panel.show()
-        panel.raise_()
-        panel.setFocus()
-
-    def _center_settings_panel(self) -> None:
-        panel = self.settings_window
-        if panel is None:
-            return
-        central = self.centralWidget()
-        width = max(320, min(1160, central.width() - 96))
-        height = max(320, min(800, central.height() - 96))
-        panel.resize(width, height)
-        panel.move(
-            max(0, (central.width() - width) // 2),
-            max(0, (central.height() - height) // 2),
-        )
-        panel.apply_rounding()
-
-    def _close_settings_panel(self) -> None:
-        if self.settings_window is not None:
-            self.settings_window.hide()
-        self._panel_backdrop.hide()
-
-    def _sync_sidebar_visibility(self, _index: int = 0) -> None:
-        showing_setup = self.root_stack.currentWidget() is self.setup_page
-        self.sidebar.setVisible(not showing_setup)
+        self.settings_window.show_category(category)
+        self.settings_window.show()
+        self.settings_window.raise_()
+        self.settings_window.activateWindow()
 
     # -- conversations ----------------------------------------------------
 
@@ -737,7 +671,7 @@ class MainWindow(QMainWindow):
         self.setup_page.refresh_theme()
         theme.apply_native_title_bar(self)
         if self.settings_window is not None:
-            self.settings_window.apply_rounding()
+            theme.apply_native_title_bar(self.settings_window)
         self.chat_page.refresh_appearance()
         self.build_page.refresh_theme()
         self.icon_rail.refresh_theme()
@@ -750,12 +684,6 @@ class MainWindow(QMainWindow):
             self.chat_page.new_chat()
 
     # -- window state -----------------------------------------------------
-
-    def resizeEvent(self, event) -> None:  # noqa: ANN001 - Qt event
-        super().resizeEvent(event)
-        if hasattr(self, "_panel_backdrop") and self._panel_backdrop.isVisible():
-            self._panel_backdrop.setGeometry(self.centralWidget().rect())
-            self._center_settings_panel()
 
     def _sidebar_toggled(self, collapsed: bool) -> None:
         self.ctx.db.set_settings(

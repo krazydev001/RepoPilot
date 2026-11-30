@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from . import motion, theme
 from .build_status import (
+    activity_state,
     clock,
     controls_state,
     elapsed_label,
@@ -123,6 +124,12 @@ class BuildProcessBlock(QFrame):
         self.progress_label.setWordWrap(True)
         root.addWidget(self.progress_label)
 
+        self.activity_label = QLabel("")
+        self.activity_label.setObjectName("ProcessMeta")
+        self.activity_label.setWordWrap(True)
+        self.activity_label.setVisible(False)
+        root.addWidget(self.activity_label)
+
         self.body = QWidget()
         body_layout = QVBoxLayout(self.body)
         body_layout.setContentsMargins(0, 2, 0, 0)
@@ -219,7 +226,7 @@ class BuildProcessBlock(QFrame):
         status = str((session or {}).get("status") or "")
         state_tone = tone(session)
         label = status_label(status) if session else "Idle"
-        if self._running and status in {"planning", "running"}:
+        if self._running and status in {"queued", "initializing", "analyzing", "planning", "running", "executing", "verifying", "completing", "waiting", "retrying", "recovering"}:
             label = f"{label}…"
         self.status_chip.setText(label)
         color = theme.state_color(state_tone)
@@ -239,7 +246,7 @@ class BuildProcessBlock(QFrame):
             else "completed"
             if state_tone == "completed"
             else "running"
-            if state_tone in {"running", "planning"}
+            if state_tone in {"running", "planning", "processing"}
             else "idle",
         )
         theme.refresh_styles(self)
@@ -267,6 +274,17 @@ class BuildProcessBlock(QFrame):
         self.progress_bar.setVisible(bool(summary.get("total")) or bool(self._running))
         motion.animate_progress(self.progress_bar, int(summary.get("finished") or 0))
         self.progress_label.setText(progress_line(session))
+        activity = activity_state(session)
+        if activity["message"]:
+            detail = activity["message"]
+            if activity["tool"]:
+                detail += f" · {activity['tool']}"
+            if activity["files"]:
+                detail += " · " + ", ".join(activity["files"][:2])
+            self.activity_label.setText(detail)
+            self.activity_label.setVisible(True)
+        else:
+            self.activity_label.setVisible(False)
         if self._stale:
             self.progress_label.setText(f"{self.progress_label.text()} · stopped responding")
 
@@ -299,7 +317,9 @@ class BuildProcessBlock(QFrame):
             )
         self.note_label.setText(note)
         error = str((session or {}).get("error") or "")
-        self.error_label.setVisible(bool(error) and str((session or {}).get("status")) == "failed")
+        self.error_label.setVisible(
+            bool(error) and str((session or {}).get("status")) in {"failed", "blocked"}
+        )
         self.error_label.setText(error[:600])
 
         controls = controls_state(session, self._running)

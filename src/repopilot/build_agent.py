@@ -98,6 +98,14 @@ class AgentError(RuntimeError):
     """The coding agent could not be used for this phase."""
 
 
+class MCPAgentError(AgentError):
+    """An MCP prompt invocation failed, with its classified failure reason."""
+
+    def __init__(self, message: str, category: str = "unknown") -> None:
+        super().__init__(message)
+        self.category = str(category or "unknown").lower()
+
+
 def _normalized(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", str(name or "").lower()).strip()
 
@@ -339,10 +347,31 @@ class MCPAgentChannel:
             raise AgentError("The MCP connection manager is unavailable.")
         result = connections.call_tool(key, name, arguments)
         if not result.ok:
-            raise AgentError(str(result.message or f"Tool {name} failed."))
+            category = getattr(result.category, "value", result.category) or "unknown"
+            detail = str(result.message or f"Tool {name} failed.")
+            # Tool errors sometimes carry a permission denial in their content
+            # rather than the MCP transport category. Preserve that distinction
+            # so callers never try to route around an explicit restriction.
+            evidence = f"{detail} {result.data or ''}".lower()
+            if any(
+                word in evidence
+                for word in (
+                    "permission",
+                    "not permitted",
+                    "not allowed",
+                    "forbidden",
+                    "approval required",
+                    "requires approval",
+                    "blocked",
+                    "unauthorized",
+                    "access denied",
+                )
+            ):
+                category = "permission"
+            raise MCPAgentError(detail, str(category))
         text = _text_from_result(result.data)
         if not text.strip():
-            raise AgentError(f"Tool {name} returned no text.")
+            raise MCPAgentError(f"Tool {name} returned no text.", "invalid_response")
         return text
 
 

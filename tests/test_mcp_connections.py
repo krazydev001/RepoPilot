@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import asyncio
+import threading
 from types import SimpleNamespace
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -140,3 +143,140 @@ def test_probe_discovers_tools_without_calling_them(monkeypatch):
     )
     assert result.ok
     assert result.tools == ["repopilot_scan_project"]
+
+
+def test_agent_switch_disconnects_previous_before_connecting_next(monkeypatch):
+    events: list[str] = []
+
+    class SwitchingClient(FakeClient):
+        async def __aenter__(self):
+            name = "claude" if "19995" in str(self.target) else "codex"
+            events.append(f"connect:{name}")
+            return self
+
+        async def __aexit__(self, *args):
+            name = "claude" if "19995" in str(self.target) else "codex"
+            events.append(f"disconnect:{name}")
+            return None
+
+    monkeypatch.setattr("repopilot.mcp.connections.Client", SwitchingClient)
+    manager = MCPConnectionManager()
+    manager.register(ConnectorConfig("claude", "Claude Code", "http", url="http://127.0.0.1:19995/mcp"))
+    manager.register(ConnectorConfig("codex", "Codex", "http", url="http://127.0.0.1:19994/mcp"))
+    try:
+        assert manager.connect("claude").ok
+        assert manager.state("claude").active
+        assert manager.connect("codex").ok
+        assert events.index("disconnect:claude") < events.index("connect:codex")
+        assert manager.state("claude").status == "disconnected"
+        assert not manager.state("claude").active
+        assert manager.state("codex").status == "connected"
+        assert manager.state("codex").active
+
+        assert manager.connect("codex").ok  # repeated selection is idempotent
+        assert events.count("connect:codex") == 1
+        assert manager.connect("claude").ok
+        assert manager.state("claude").active
+        assert not manager.state("codex").active
+    finally:
+        manager.close()
+
+
+def test_simultaneous_agent_connects_leave_only_one_active(monkeypatch):
+    class SwitchingClient(FakeClient):
+        async def __aenter__(self):
+            await asyncio.sleep(0.03)
+            return self
+
+    monkeypatch.setattr("repopilot.mcp.connections.Client", SwitchingClient)
+    manager = MCPConnectionManager()
+    manager.register(ConnectorConfig("claude", "Claude Code", "http", url="http://127.0.0.1:19995/mcp"))
+    manager.register(ConnectorConfig("codex", "Codex", "http", url="http://127.0.0.1:19994/mcp"))
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(manager.connect, key) for key in ("claude", "codex")]
+            assert all(future.result(timeout=5).ok for future in futures)
+        active = [key for key in ("claude", "codex") if manager.state(key).active]
+        connected = [key for key in ("claude", "codex") if manager.state(key).status == "connected"]
+        assert len(active) == 1
+        assert connected == active
+    finally:
+        manager.close()
+
+
+def test_failed_cleanup_blocks_switch_to_another_agent(monkeypatch):
+    entered: list[str] = []
+
+    class CannotCloseClient(FakeClient):
+        async def __aenter__(self):
+            entered.append("claude" if "19995" in str(self.target) else "codex")
+            return self
+
+        async def __aexit__(self, *args):
+            if "19995" in str(self.target):
+                raise RuntimeError("session refused to close")
+            return None
+
+    monkeypatch.setattr("repopilot.mcp.connections.Client", CannotCloseClient)
+    manager = MCPConnectionManager()
+    manager.register(ConnectorConfig("claude", "Claude Code", "http", url="http://127.0.0.1:19995/mcp"))
+    manager.register(ConnectorConfig("codex", "Codex", "http", url="http://127.0.0.1:19994/mcp"))
+    try:
+        assert manager.connect("claude").ok
+        switched = manager.connect("codex")
+        assert not switched.ok
+        assert entered == ["claude"]
+        assert "claude" in manager._runtimes
+        assert manager.state("codex").status == "disconnected"
+    finally:
+        # The deliberately uncloseable fake is removed for manager shutdown.
+        runtime = manager._runtimes.get("claude")
+        if runtime:
+            runtime.client.__aexit__ = lambda *args: None
+        manager.close()
+
+
+def test_agent_switch_waits_for_inflight_tool_call(monkeypatch):
+    call_started = threading.Event()
+    allow_call_to_finish = threading.Event()
+    events: list[str] = []
+
+    class InFlightClient(FakeClient):
+        async def __aenter__(self):
+            name = "claude" if "19995" in str(self.target) else "codex"
+            events.append(f"connect:{name}")
+            return self
+
+        async def __aexit__(self, *args):
+            name = "claude" if "19995" in str(self.target) else "codex"
+            events.append(f"disconnect:{name}")
+            return None
+
+        async def call_tool(self, name, arguments):
+            call_started.set()
+            await asyncio.to_thread(allow_call_to_finish.wait)
+            events.append("tool-complete:claude")
+            return SimpleNamespace(
+                is_error=False,
+                content=[SimpleNamespace(text='{"done": true}')],
+            )
+
+    monkeypatch.setattr("repopilot.mcp.connections.Client", InFlightClient)
+    manager = MCPConnectionManager()
+    manager.register(ConnectorConfig("claude", "Claude Code", "http", url="http://127.0.0.1:19995/mcp"))
+    manager.register(ConnectorConfig("codex", "Codex", "http", url="http://127.0.0.1:19994/mcp"))
+    try:
+        assert manager.connect("claude").ok
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            tool_future = pool.submit(manager.call_tool, "claude", "agent_prompt", {})
+            assert call_started.wait(2)
+            switch_future = pool.submit(manager.connect, "codex")
+            assert not switch_future.done()
+            allow_call_to_finish.set()
+            assert tool_future.result(timeout=5).ok
+            assert switch_future.result(timeout=5).ok
+        assert events.index("tool-complete:claude") < events.index("disconnect:claude")
+        assert events.index("disconnect:claude") < events.index("connect:codex")
+    finally:
+        allow_call_to_finish.set()
+        manager.close()

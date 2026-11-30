@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QKeySequence, QPainterPath, QRegion, QShortcut
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -25,17 +25,19 @@ from .context import AppContext
 from .git_settings_page import GitSettingsPage
 from .icons import icon, logo_pixmap
 from .mcp_page import MCPPage
-from .storage_page import StoragePage
-
-
+from .models_page import ModelsPage
 from .project_settings_page import ProjectSettingsPage
 from .provider_settings import ProviderSettingsPage
 from .settings_page import SettingsPage
+from .storage_page import StoragePage
+from .widgets import icon_button
+
 # group, key, label, icon
 CATEGORIES = [
     ("Application", "general", "General", "settings"),
     ("Application", "appearance", "Appearance", "moon"),
     ("AI & Providers", "providers", "Providers", "key"),
+    ("AI & Providers", "models", "Models", "bot"),
     ("Agents & MCP", "mcp", "MCP & Agents", "server"),
     ("Workspace", "projects", "Projects", "folder"),
     ("Workspace", "git", "Git", "git-branch"),
@@ -64,8 +66,11 @@ CATEGORY_META = {
         "Credential Manager.",
         "api key endpoint connection credentials",
     ),
-
-
+    "models": (
+        "Models",
+        "Cached model catalogues and the default model for each provider.",
+        "catalogue discovery default model llm",
+    ),
     "mcp": (
         "MCP & Agents",
         "MCP server status, coding agents, tool availability and approvals.",
@@ -101,7 +106,7 @@ CATEGORY_META = {
 DEFAULT_CATEGORY = "general"
 
 
-class SettingsWindow(QWidget):
+class SettingsWindow(QDialog):
     providers_changed = Signal()
     settings_changed = Signal()
     appearance_changed = Signal()
@@ -112,13 +117,10 @@ class SettingsWindow(QWidget):
         super().__init__(parent)
         self.ctx = ctx
         self._current_key = DEFAULT_CATEGORY
-        self.setObjectName("SettingsPanel")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setWindowTitle("Settings")
-        self.setMinimumSize(720, 520)
-        self.resize(1120, 760)
-        self._escape = QShortcut(QKeySequence("Escape"), self)
-        self._escape.activated.connect(self.close)
+        self.setMinimumSize(1000, 680)
+        self.resize(1160, 780)
+        self.setModal(False)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -154,6 +156,11 @@ class SettingsWindow(QWidget):
         self.context_status = QLabel("MCP off")
         self.context_status.setObjectName("SettingsStatusChip")
         top_row.addWidget(self.context_status)
+        top_row.addSpacing(6)
+        close_button = icon_button("x", "Close settings", size=15, button_size=28)
+        close_button.setObjectName("SettingsClose")
+        close_button.clicked.connect(self.close)
+        top_row.addWidget(close_button)
         context_layout.addLayout(top_row)
 
         self.current_description = QLabel("")
@@ -169,12 +176,11 @@ class SettingsWindow(QWidget):
 
         self.pages: dict[str, QWidget] = {}
         self.providers_page = ProviderSettingsPage(ctx)
-
-
+        self.models_page = ModelsPage(ctx)
+        self.mcp_page = MCPPage(ctx)
         self.appearance_page = AppearancePage(ctx)
         self.general_page = SettingsPage(ctx)
         self.projects_page = ProjectSettingsPage(ctx)
-        self.mcp_page = MCPPage(ctx)
         self.git_page = GitSettingsPage(ctx)
         self.storage_page = StoragePage(ctx)
         self.advanced_page = AdvancedPage(ctx)
@@ -185,6 +191,7 @@ class SettingsWindow(QWidget):
             ("general", self.general_page),
             ("appearance", self.appearance_page),
             ("providers", self.providers_page),
+            ("models", self.models_page),
             ("mcp", self.mcp_page),
             ("projects", self.projects_page),
             ("git", self.git_page),
@@ -203,12 +210,13 @@ class SettingsWindow(QWidget):
             self.stack.addWidget(scroll)
 
         self.providers_page.providers_changed.connect(self._providers_changed)
+        self.models_page.models_changed.connect(self._providers_changed)
         self.general_page.settings_changed.connect(self.settings_changed)
         self.advanced_page.settings_changed.connect(self.settings_changed)
+        self.storage_page.settings_changed.connect(self.settings_changed)
         self.appearance_page.appearance_changed.connect(self.appearance_changed)
-
-
         self.projects_page.projects_changed.connect(self.projects_changed)
+        self.git_page.open_git_requested.connect(self.open_git_requested)
 
         self._build_nav()
         self.show_category(DEFAULT_CATEGORY)
@@ -402,31 +410,9 @@ class SettingsWindow(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: ANN001 - Qt event
         super().showEvent(event)
-        self.apply_rounding()
         self._refresh_context(self._current_key)
         self._reload(self._current_key)
 
-    def resizeEvent(self, event) -> None:  # noqa: ANN001 - Qt event
-        super().resizeEvent(event)
-        self.apply_rounding()
-
-    def apply_rounding(self) -> None:
-        """Clip the panel to a soft rounded rectangle instead of sharp corners."""
-
-        rect = self.rect()
-        if rect.width() < 2 or rect.height() < 2:
-            return
-        path = QPainterPath()
-        path.addRoundedRect(QRectF(rect), 22.0, 22.0)
-        self.setMask(QRegion(path.toFillPolygon().toPolygon()))
-
-    def closeEvent(self, event) -> None:  # noqa: ANN001 - Qt event
-        host = self.window()
-        hide = getattr(host, "_close_settings_panel", None)
-        if callable(hide):
-            hide()
-        super().closeEvent(event)
-
     def _providers_changed(self) -> None:
-        self.providers_page.reload()
+        self.models_page.reload()
         self.providers_changed.emit()

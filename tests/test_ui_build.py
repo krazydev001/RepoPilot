@@ -182,6 +182,122 @@ def test_sidebar_project_click_opens_project_without_hiding_chats(qapp, tmp_path
         sidebar.deleteLater()
 
 
+def test_build_page_shows_live_activity_from_the_saved_session(qapp, tmp_path):
+    from ui.build_page import BuildPage
+
+    ctx, _provider, _project = seeded_context(tmp_path)
+    page = BuildPage(ctx)
+    try:
+        page.apply_config(valid_config())
+        session = {
+            "session_id": "build-activity",
+            "conversation_id": page.conversation_id,
+            "status": "executing",
+            "current_phase": "phase-2",
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "updated_at": "2026-01-01T00:00:20+00:00",
+            "activity": {
+                "phase_id": "phase-2",
+                "phase_name": "Wire the API",
+                "action": "retrying",
+                "message": "Retrying the phase after a failed verification.",
+                "files": ["api.py", "models.py"],
+                "tool": "agent_prompt",
+                "status": "retrying",
+                "started_at": "2026-01-01T00:00:00+00:00",
+                "updated_at": "2026-01-01T00:00:20+00:00",
+                "retry": {"attempt": 2, "max": 3},
+            },
+            "plan": {
+                "summary": "Two phases",
+                "phases": [
+                    {
+                        "id": "phase-1",
+                        "index": 1,
+                        "name": "Add the model",
+                        "objective": "Create models.py",
+                        "status": "completed",
+                        "attempts": 1,
+                        "dependencies": [],
+                    },
+                    {
+                        "id": "phase-2",
+                        "index": 2,
+                        "name": "Wire the API",
+                        "objective": "Expose the model",
+                        "status": "failed",
+                        "attempts": 2,
+                        "dependencies": ["phase-1"],
+                    },
+                    {
+                        "id": "phase-3",
+                        "index": 3,
+                        "name": "Document it",
+                        "objective": "Add docs",
+                        "status": "pending",
+                        "attempts": 0,
+                        "dependencies": ["phase-2"],
+                    },
+                ],
+            },
+            "history": [],
+            "files": {"created": [], "modified": [], "deleted": []},
+            "log": [],
+            "agent": {},
+            "reports": [],
+            "retry_counts": {"phase-2": 1},
+        }
+        ctx.db.save_build_session(page.conversation_id, session)
+        page.open_conversation(page.conversation_id)
+
+        assert "Retrying" in page.activity_title.text()
+        assert "Wire the API" in page.activity_title.text()
+        assert "Retrying the phase" in page.activity_message.text()
+        assert "2 · Wire the API" in page._activity_fields["phase"].text()
+        assert page._activity_fields["tool"].text() == "agent_prompt"
+        assert "api.py" in page._activity_fields["file"].text()
+        assert "1 done" in page._activity_fields["counts"].text()
+        assert "1 pending" in page._activity_fields["counts"].text()
+        assert "1 failed" in page._activity_fields["counts"].text()
+        assert "attempt 2/3" in page._activity_fields["retry"].text()
+        assert not page.activity_card.isHidden()
+    finally:
+        page.deleteLater()
+
+
+def test_build_page_blocks_execution_when_preflight_fails(qapp, tmp_path, monkeypatch):
+    from ui.build_page import BuildPage
+
+    ctx, _provider, _project = seeded_context(tmp_path)
+    page = BuildPage(ctx)
+    try:
+        page.apply_config(valid_config())
+        page.task_edit.setPlainText("Build the billing flow")
+        page.save_task()
+        started: list[dict] = []
+        monkeypatch.setattr(page, "_show_preflight_dialog", lambda result: None)
+        page._on_preflight_result(
+            {
+                "status": "blocked",
+                "message": "No MCP connection is available.",
+                "missing": ["MCP coding agent is disconnected"],
+                "actions": [{"label": "Open MCP Settings", "category": "mcp"}],
+            },
+            lambda result: started.append(result),
+        )
+        assert started == []
+        assert not page.error_banner.isHidden()
+        assert "MCP" in page.error_label.text()
+
+        page._on_preflight_result(
+            {"status": "ready", "message": "ok", "missing": [], "checks": []},
+            lambda result: started.append(result),
+        )
+        assert started and started[0]["status"] == "ready"
+    finally:
+        page.deleteLater()
+
+
 def test_build_page_renders_a_saved_plan_progress_and_controls(qapp, tmp_path):
     from ui.build_page import BuildPage
 

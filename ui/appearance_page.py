@@ -46,7 +46,7 @@ DEFAULTS = {
     "animation_intensity": "balanced",
     "dynamic_accents": True,
     "reduce_motion": False,
-    "theme_mode": "light",
+    "theme_mode": "dark",
 }
 
 

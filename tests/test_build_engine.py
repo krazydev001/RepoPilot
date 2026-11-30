@@ -5,11 +5,12 @@ import json
 
 import pytest
 
-from repopilot.build_agent import analyze_tools
+from repopilot.build_agent import MCPAgentError, analyze_tools
 from repopilot.build_engine import BuildControls, BuildEngine
 from repopilot.build_prompts import EXECUTOR_RULES, VERIFIER_RULES
 from repopilot.db import Database
 from repopilot.mcp.connections import ConnectionResult
+from repopilot.mcp.logging_utils import ConnectionCategory
 from repopilot.projects.indexer import ProjectIndexer
 from repopilot.providers.base import StreamChunk
 from repopilot.testing import TestRunner as _TestRunner
@@ -78,6 +79,17 @@ class ScriptedAdapter:
         yield StreamChunk("done")
 
 
+class HealthAdapter:
+    """Provider double used only by the preflight tests."""
+
+    def __init__(self, ok: bool = True, message: str = "provider reachable") -> None:
+        self.ok = ok
+        self.message = message
+
+    async def test_connection(self, model=None):  # noqa: ANN001
+        return {"ok": self.ok, "message": self.message}
+
+
 class _FakeState:
     def __init__(self, result: ConnectionResult | None) -> None:
         self.status = "connected" if result and result.ok else "disconnected"
@@ -110,6 +122,10 @@ class _FakeConnections:
     ) -> ConnectionResult:  # noqa: ANN001
         self.calls.append((key, name, arguments))
         return ConnectionResult(True, "ok", data=self.answer)
+
+    def reconnect(self, key: str) -> ConnectionResult:  # noqa: ANN001
+        self.reconnect_calls = getattr(self, "reconnect_calls", 0) + 1
+        return ConnectionResult(True, "reconnected", tools=["agent_prompt"])
 
 
 class _FakeMCP:
@@ -464,6 +480,138 @@ def test_agent_capabilities_come_from_real_tool_names():
     assert agent.prompt_tools == ["agent_prompt"]
 
 
+def test_mcp_disconnect_recovers_without_replaying_prompt(tmp_path):
+    class InterruptedMCP(_FakeMCP):
+        def __init__(self):
+            super().__init__(ConnectionResult(True, "connected"))
+
+            def interrupted(key, name, arguments):
+                self.connections.calls.append((key, name, arguments))
+                return ConnectionResult(
+                    False,
+                    "The MCP connection was closed.",
+                    ConnectionCategory.DISCONNECTED,
+                    retryable=False,
+                )
+
+            self.connections.call_tool = interrupted
+
+    mcp = InterruptedMCP()
+    db, engine, conversation, _root, project = _setup(
+        tmp_path, mcp=mcp, plan_payload=PLAN_ONE_PHASE
+    )
+    state = engine.create_session(conversation["id"])
+    phase = {**PLAN_ONE_PHASE["phases"][0], "id": "phase-1", "attempts": 1}
+    profile = {
+        "key": "opencode",
+        "available": True,
+        "can_prompt": True,
+        "capabilities": {"prompt_tools": ["agent_prompt"]},
+        "tool_schemas": {"agent_prompt": {"properties": {"prompt": {"type": "string"}}}},
+    }
+
+    async def execute():
+        return await engine._execute_prompt(
+            state,
+            phase,
+            "continue the task",
+            profile,
+            db.get_provider("planner"),
+            "test-model",
+            project,
+        )
+
+    source, text = asyncio.run(execute())
+    assert source == "repopilot-workspace"
+    assert json.loads(text)["status"] == "completed"
+    assert len(mcp.connections.calls) == 1  # ambiguous MCP request is never replayed
+    assert mcp.connections.reconnect_calls == 1
+    assert any("Continuing this phase" in event.data.get("message", "") for event in engine._take_retry_events())
+
+
+def test_build_completes_after_mcp_interruption_without_manual_phase_retry(tmp_path):
+    class RecoveringConnections(_FakeConnections):
+        def __init__(self):
+            super().__init__(ConnectionResult(True, "connected"))
+            self.reconnect_calls = 0
+
+        def state(self, key):
+            result = ConnectionResult(
+                True,
+                "connected",
+                tools=["agent_prompt"],
+                tool_schemas={"agent_prompt": {"properties": {"prompt": {"type": "string"}}}},
+            )
+            return _FakeState(result)
+
+        def call_tool(self, key, name, arguments):
+            self.calls.append((key, name, arguments))
+            return ConnectionResult(
+                False,
+                "The MCP connection was closed.",
+                ConnectionCategory.DISCONNECTED,
+            )
+
+        def reconnect(self, key):
+            self.reconnect_calls += 1
+            return ConnectionResult(True, "reconnected", tools=["agent_prompt"])
+
+    mcp = _FakeMCP()
+    mcp.connections = RecoveringConnections()
+    db, engine, conversation, _root, _project = _setup(
+        tmp_path, mcp=mcp, plan_payload=PLAN_ONE_PHASE, max_attempts=1
+    )
+
+    events = _run(engine, conversation["id"])
+    session = engine.session(conversation["id"])
+
+    assert events[-1].type == "done"
+    assert events[-1].data["status"] == "completed"
+    assert session["status"] == "completed"
+    assert session["plan"]["phases"][0]["status"] == "completed"
+    assert mcp.connections.reconnect_calls == 1
+    assert len(mcp.connections.calls) == 1
+    assert any("MCP reconnected" in row["message"] for row in session["log"])
+
+
+def test_explicit_mcp_permission_block_is_not_routed_around(tmp_path):
+    class BlockedMCP(_FakeMCP):
+        def __init__(self):
+            super().__init__(ConnectionResult(True, "connected"))
+            self.connections.call_tool = lambda *args: ConnectionResult(
+                False,
+                "Permission denied by policy",
+                ConnectionCategory.INVALID_RESPONSE,
+            )
+
+    db, engine, conversation, _root, project = _setup(
+        tmp_path, mcp=BlockedMCP(), plan_payload=PLAN_ONE_PHASE
+    )
+    state = engine.create_session(conversation["id"])
+    phase = {**PLAN_ONE_PHASE["phases"][0], "id": "phase-1", "attempts": 1}
+    profile = {
+        "key": "opencode",
+        "available": True,
+        "can_prompt": True,
+        "capabilities": {"prompt_tools": ["agent_prompt"]},
+        "tool_schemas": {},
+    }
+
+    async def execute():
+        return await engine._execute_prompt(
+            state,
+            phase,
+            "continue the task",
+            profile,
+            db.get_provider("planner"),
+            "test-model",
+            project,
+        )
+
+    with pytest.raises(MCPAgentError, match="Permission denied"):
+        asyncio.run(execute())
+
+
 def test_engine_recovers_a_stopped_build_in_a_new_engine_instance(tmp_path):
     """A stored checkpoint is enough for a fresh engine to continue safely."""
 
@@ -523,3 +671,175 @@ def test_engine_recovers_a_stopped_build_in_a_new_engine_instance(tmp_path):
     # The checkpoint is cleared only once final verification has finished.
     assert resumed["checkpoint"]["phase_id"] == ""
     assert resumed["checkpoint"]["status"] == "completed"
+
+
+def test_activity_contains_real_phase_file_tool_and_retry_state(tmp_path):
+    db, engine, conversation, root, _project = _setup(tmp_path)
+    events = _run(engine, conversation["id"])
+
+    session = engine.session(conversation["id"])
+    activity = session["activity"]
+    assert activity["message"]
+    assert activity["action"] in {"finished", "completed", "file_change"}
+    assert activity["status"] in {"completed", "running"}
+    assert activity["started_at"]
+    assert activity["updated_at"]
+    assert any(
+        event.type == "activity" and event.data.get("files")
+        for event in events
+    )
+    assert any(
+        event.type == "activity" and event.data.get("tool")
+        for event in events
+    )
+    assert any(
+        event.type == "activity" and event.data.get("action") == "file_change"
+        for event in events
+    )
+    assert (root / "app.py").read_text(encoding="utf-8") == "VALUE = 2\n"
+
+
+def test_blocked_dependency_is_continued_automatically_once(tmp_path):
+    attempts = {"phase-1": 0}
+
+    def flaky_execution(prompt: str) -> dict:
+        if "phase-1 ·" in prompt:
+            attempts["phase-1"] += 1
+            if attempts["phase-1"] == 1:
+                return {
+                    "status": "completed",
+                    "summary": "Incorrect write",
+                    "changes": [{"op": "create", "path": ".env", "content": "SECRET=1\n"}],
+                    "commands": [],
+                    "tests": [],
+                    "errors": [],
+                    "unresolved": [],
+                    "remaining": [],
+                    "decisions": [],
+                }
+        return _phase_execution("phase-2" if "phase-2 ·" in prompt else "phase-1")
+
+    db, engine, conversation, root, _project = _setup(
+        tmp_path,
+        execution=flaky_execution,
+        max_attempts=1,
+        report_frequency="final",
+    )
+    events = _run(engine, conversation["id"])
+    session = engine.session(conversation["id"])
+
+    assert session["status"] == "completed"
+    assert [phase["status"] for phase in session["plan"]["phases"]] == [
+        "completed",
+        "completed",
+    ]
+    assert session["continuation_rounds"] == 1
+    assert any(event.type == "status" and event.data.get("status") == "recovering" for event in events)
+    assert any(
+        event.type == "activity" and event.data.get("action") == "recovering"
+        for event in events
+    )
+    assert not (root / ".env").exists()
+    assert (root / "helper.py").exists()
+
+
+def test_unfinished_dependency_reports_blocked_not_false_partial(tmp_path):
+    plan = {
+        **PLAN_TWO_PHASES,
+        "phases": [
+            *PLAN_TWO_PHASES["phases"],
+            {
+                "name": "Finish the integration",
+                "objective": "Use the helper",
+                "requirements": ["helper is imported"],
+                "instructions": "Import helper.",
+                "dependencies": ["phase-2"],
+                "expected_outcomes": ["helper imported"],
+                "completion_criteria": ["import exists"],
+                "testing": [],
+            },
+        ],
+    }
+
+    def blocked_execution(prompt: str) -> dict:
+        if "phase-1 ·" in prompt:
+            return _phase_execution("phase-1")
+        return {
+            "status": "completed",
+            "summary": "Incorrect write",
+            "changes": [{"op": "create", "path": ".env", "content": "SECRET=1\n"}],
+            "commands": [],
+            "tests": [],
+            "errors": [],
+            "unresolved": [],
+            "remaining": [],
+            "decisions": [],
+        }
+
+    db, engine, conversation, _root, _project = _setup(
+        tmp_path,
+        plan_payload=plan,
+        execution=blocked_execution,
+        max_attempts=1,
+        report_frequency="final",
+    )
+    _run(engine, conversation["id"])
+    session = engine.session(conversation["id"])
+
+    assert session["status"] == "blocked"  # not partially_completed
+    assert session["continuation_rounds"] == 2
+    assert session["plan"]["phases"][0]["status"] == "completed"
+    assert session["plan"]["phases"][1]["status"] == "blocked"
+    assert session["plan"]["phases"][2]["status"] == "pending"
+    assert session["error"]
+    assert any(
+        "pending" in item or "phase-3" in item
+        for item in session["verification"]["incomplete_requirements"]
+    )
+
+
+def test_preflight_blocks_without_a_live_mcp_agent(tmp_path):
+    db, engine, conversation, _root, _project = _setup(tmp_path)
+    engine.model_executor.adapter_factory = lambda provider, key: HealthAdapter(True)
+    result = asyncio.run(engine.preflight(conversation["id"]))
+
+    assert result["status"] == "blocked"
+    assert any("MCP" in item or "connector" in item for item in result["missing"])
+    assert any(action["category"] == "mcp" for action in result["actions"])
+
+
+def test_preflight_warns_when_agent_has_no_tools_but_allows_start(tmp_path):
+    mcp = _FakeMCP(ConnectionResult(True, "connected", tools=[]))
+    db, engine, conversation, _root, _project = _setup(tmp_path, mcp=mcp)
+    engine.model_executor.adapter_factory = lambda provider, key: HealthAdapter(True)
+    result = asyncio.run(engine.preflight(conversation["id"]))
+
+    assert result["status"] == "warning"
+    assert result["warnings"]
+    assert not result["missing"]
+
+
+def test_preflight_blocks_a_provider_that_is_not_reachable(tmp_path):
+    mcp = _FakeMCP(ConnectionResult(True, "connected", tools=["agent_prompt"]))
+    db, engine, conversation, _root, _project = _setup(tmp_path, mcp=mcp)
+    engine.model_executor.adapter_factory = lambda provider, key: HealthAdapter(
+        False, "Connection refused"
+    )
+    result = asyncio.run(engine.preflight(conversation["id"]))
+
+    assert result["status"] == "blocked"
+    assert any("Connection refused" in item for item in result["missing"])
+    assert any(action["category"] == "providers" for action in result["actions"])
+
+
+def test_preflight_is_ready_with_live_provider_and_mcp_tools(tmp_path):
+    mcp = _FakeMCP(ConnectionResult(True, "connected", tools=["agent_prompt"]))
+    db, engine, conversation, _root, _project = _setup(tmp_path, mcp=mcp)
+    engine.model_executor.adapter_factory = lambda provider, key: HealthAdapter(True)
+    result = asyncio.run(engine.preflight(conversation["id"]))
+
+    assert result["status"] == "ready"
+    assert not result["missing"]
+    assert any(check["key"] == "provider-health" for check in result["checks"])
+    assert any(check["key"] == "agent-health" for check in result["checks"])
+

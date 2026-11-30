@@ -21,8 +21,8 @@ from repopilot.secrets_store import SecretStoreError
 from . import theme
 from .context import AppContext
 from .models import discover_models, provider_model_choices, provider_status
-from .icons import logo_pixmap
-from .widgets import ghost_button, label, primary_button
+from .icons import icon
+from .widgets import ghost_button, icon_button, label, primary_button
 from .workers import AsyncTask
 
 
@@ -33,25 +33,10 @@ def setup_is_needed(ctx: AppContext) -> bool:
         return False
     if ctx.setting("setup_dismissed", "") == "1":
         return False
-    # A model that has already been chosen means setup was completed (this
-    # also keeps older databases from re-opening the wizard after an upgrade).
-    try:
-        provider_id, model = ctx.db.selected_model()
-        if provider_id and model:
-            return False
-    except Exception:
-        pass
-    # Keyless local providers such as Ollama are enabled by default but are not
-    # configured until the user picks one of their models, so they still get
-    # the setup screen on a fresh install.
-    for provider in ctx.enabled_providers():
-        try:
-            if not provider.get("config", {}).get("key_optional") and not key_is_optional(provider):
-                if ctx.secrets.has_key(str(provider["id"])):
-                    return False
-        except Exception:
-            continue
-    return True
+    return not any(
+        provider_status(ctx, provider) == "connected"
+        for provider in ctx.enabled_providers()
+    )
 
 
 class SetupPage(QWidget):
@@ -79,32 +64,18 @@ class SetupPage(QWidget):
         row.setSpacing(0)
         row.addStretch(1)
 
-        column = QFrame()
-        column.setObjectName("SetupShell")
-        column.setFixedWidth(620)
+        column = QWidget()
+        column.setObjectName("SetupColumn")
+        column.setFixedWidth(600)
         layout = QVBoxLayout(column)
-        layout.setContentsMargins(38, 34, 38, 32)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-
-        logo_row = QHBoxLayout()
-        logo_row.setContentsMargins(0, 0, 0, 0)
-        logo_row.addStretch(1)
-        self.logo = QLabel()
-        self.logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        logo = logo_pixmap(44)
-        if not logo.isNull():
-            self.logo.setPixmap(logo)
-        self.logo.setFixedSize(44, 44)
-        logo_row.addWidget(self.logo)
-        logo_row.addStretch(1)
-        layout.addLayout(logo_row)
-        layout.addSpacing(12)
 
         self.wordmark = QLabel("repopilot")
         self.wordmark.setObjectName("SetupWordmark")
         self.wordmark.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.wordmark)
-        layout.addSpacing(4)
+        layout.addSpacing(6)
 
         title = QLabel("Connect a model")
         title.setObjectName("SetupTitle")
@@ -203,6 +174,16 @@ class SetupPage(QWidget):
         self.start_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.start_button.clicked.connect(self._save_and_start)
         layout.addWidget(self.start_button)
+        layout.addSpacing(8)
+
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 0, 0, 0)
+        footer.setSpacing(4)
+        footer.addStretch(1)
+        self.skip_button = ghost_button("Skip for now")
+        self.skip_button.clicked.connect(lambda: self.skipped.emit())
+        footer.addWidget(self.skip_button)
+        layout.addLayout(footer)
 
         row.addWidget(column)
         row.addStretch(1)
@@ -211,6 +192,19 @@ class SetupPage(QWidget):
 
         if self.model_combo.lineEdit() is not None:
             self.model_combo.lineEdit().setClearButtonEnabled(False)
+
+        # The same corner gear as the chat screen, so Settings is reachable
+        # before any provider has been configured.
+        self.settings_button = icon_button(
+            "settings", "Settings", size=16, button_size=30
+        )
+        self.settings_button.setObjectName("CornerSettingsButton")
+        self.settings_button.setParent(self)
+        self.settings_button.clicked.connect(
+            lambda: self.settings_requested.emit()
+        )
+        self.settings_button.raise_()
+        self._position_settings_button()
 
         self.refresh_theme()
         self.reload()
@@ -221,22 +215,23 @@ class SetupPage(QWidget):
         self.wordmark.setStyleSheet(
             f"color: {theme.with_alpha(theme.TEXT, 38)}; background: transparent;"
         )
+        self.settings_button.setIcon(icon("settings", theme.MUTED, 16))
+
+    def _position_settings_button(self) -> None:
+        if not hasattr(self, "settings_button"):
+            return
+        self.settings_button.move(14, max(14, self.height() - 44))
+        self.settings_button.raise_()
+
+    def resizeEvent(self, event) -> None:  # noqa: ANN001 - Qt event
+        super().resizeEvent(event)
+        self._position_settings_button()
 
     def reload(self) -> None:
         """Reload providers from the database and preselect the best one."""
 
         providers = self.ctx.db.list_providers()
         self._providers = {str(provider["id"]): provider for provider in providers}
-
-        # Move Ollama to the front if available
-        ollama_provider = None
-        other_providers = []
-        for provider in providers:
-            if str(provider.get("kind") or "") == "ollama":
-                ollama_provider = provider
-            else:
-                other_providers.append(provider)
-        providers = ([ollama_provider] if ollama_provider else []) + other_providers
 
         self.provider_combo.blockSignals(True)
         self.provider_combo.clear()
@@ -257,6 +252,9 @@ class SetupPage(QWidget):
         self.key_edit.clear()
         self.error_label.hide()
         self.start_button.setEnabled(bool(providers))
+        self.skip_button.setText(
+            "Back to chat" if self._has_connected_provider() else "Skip for now"
+        )
         if providers:
             self._load_provider()
 
@@ -423,15 +421,7 @@ class SetupPage(QWidget):
     def _discover_failed(self, msg: str) -> None:
         if getattr(self, "_silent_discover", False):
             return
-        # Provide user-friendly messages based on the error
-        error_msg = msg
-        if "Ollama" in msg and "no models" in msg.lower():
-            error_msg = (
-                f"Could not list models: {msg}. "
-                f"Make sure Ollama is running and has at least one model pulled. "
-                f"Run: `ollama pull <model_name>`"
-            )
-        self._show_error(f"Could not list models: {error_msg}")
+        self._show_error(f"Could not list models: {msg}")
 
     def _on_key_entered(self) -> None:
         provider = self._current_provider()
@@ -472,9 +462,7 @@ class SetupPage(QWidget):
             if choices:
                 self.model_hint.setText(f"{len(choices)} model(s) available — select one below.")
             else:
-                self.model_hint.setText(
-                    "No models found. Pull a model with: `ollama pull <model_name>`"
-                )
+                self.model_hint.setText("No models found. You can type a model ID manually.")
 
     def showEvent(self, event) -> None:  # noqa: ANN001 - Qt event
         super().showEvent(event)

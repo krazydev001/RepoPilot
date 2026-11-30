@@ -17,8 +17,8 @@ excerpts to the model.
 The interface is deliberately chat-first: a quiet, collapsible sidebar, an
 open conversation canvas, a floating rounded composer and a mode-aware accent
 (calm blue for Research, neutral violet for Manual, subtle orange for
-Autonomous). It ships in a light appearance and switches to dark from the
-sidebar toggle; the choice is remembered. Advanced tools live in their own pages
+Autonomous). It ships in dark appearance by default and switches appearance from
+the sidebar toggle; the choice is remembered. Advanced tools live in their own pages
 and in a single settings window, not on the chat screen.
 
 ## Stack
