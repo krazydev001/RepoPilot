@@ -1188,9 +1188,12 @@ class MCPPage(QWidget):
             self._set_result("MCP server disabled. Local clients can no longer call it.", theme.MUTED)
         else:
             self.ctx.mcp.set_enabled(True)
-            if self.ctx.mcp.transport() == "http":
+            # Auto-start HTTP server if not already running
+            if self.ctx.mcp.transport() == "http" and not self.ctx.mcp.is_running():
                 ok, message = self.ctx.mcp.start()
                 self._set_result(message, theme.SUCCESS if ok else theme.DANGER)
+            elif self.ctx.mcp.transport() == "http" and self.ctx.mcp.is_running():
+                self._set_result("MCP Server is already running.", theme.SUCCESS)
             else:
                 self._set_result(
                     "MCP enabled. STDIO is ready; clients launch the server on demand.",
@@ -1266,7 +1269,10 @@ class MCPPage(QWidget):
         if not self.ctx.mcp.enabled():
             QMessageBox.information(self, "MCP disabled", "Enable the MCP server first.")
             return
-        self._set_busy(True, "Connecting with the official MCP client…")
+        if not self.ctx.mcp.is_running():
+            QMessageBox.information(self, "MCP not running", "Start the MCP server before testing the connection.")
+            return
+        self._set_busy(True, "Testing MCP connection…")
         task = MCPTestWorker(self.ctx, self.ctx.mcp.transport(), self)
         task.done.connect(self._test_done)
         task.finished.connect(lambda: self._clear_task(task))
@@ -1275,11 +1281,12 @@ class MCPPage(QWidget):
 
     def _test_done(self, result: dict[str, Any]) -> None:
         ok = bool(result.get("ok"))
-        text = str(result.get("message") or "MCP test completed.")
+        message = str(result.get("message") or "MCP test completed.")
         tools = result.get("tools") or []
         if tools:
-            text += f"\n{len(tools)} tools: " + ", ".join(str(item) for item in tools)
-        self._set_result(text, theme.SUCCESS if ok else theme.DANGER)
+            message += f"\n{len(tools)} tools available: " + ", ".join(str(item) for item in tools)
+        self._set_result(message, theme.SUCCESS if ok else theme.DANGER)
+        self._set_busy(False)
         self._refresh_status()
         self._refresh_logs()
 

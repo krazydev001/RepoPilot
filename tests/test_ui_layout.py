@@ -85,7 +85,7 @@ def test_main_window_resizes_without_nav_or_composer_overflow(qapp, tmp_path):
             assert window.chat_page.composer.width() <= window.stack.width()
             assert window.chat_page.composer.width() >= 320
             assert window.chat_page.composer.height() <= window.chat_page.height()
-            assert window.sidebar.isHidden()
+            assert window.sidebar.isVisible()
             assert window.icon_rail.isHidden()
 
             def assert_in_window(widgets) -> None:

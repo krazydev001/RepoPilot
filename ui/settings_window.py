@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QKeySequence, QPainterPath, QRegion, QShortcut
 from PySide6.QtWidgets import (
-    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -22,22 +22,24 @@ from .about_page import AboutPage
 from .advanced_page import AdvancedPage
 from .appearance_page import AppearancePage
 from .context import AppContext
+from .git_settings_page import GitSettingsPage
 from .icons import icon, logo_pixmap
+from .mcp_page import MCPPage
+from .storage_page import StoragePage
 
 
 from .project_settings_page import ProjectSettingsPage
 from .provider_settings import ProviderSettingsPage
 from .settings_page import SettingsPage
-from .widgets import icon_button
-
 # group, key, label, icon
 CATEGORIES = [
     ("Application", "general", "General", "settings"),
     ("Application", "appearance", "Appearance", "moon"),
     ("AI & Providers", "providers", "Providers", "key"),
-
-
+    ("Agents & MCP", "mcp", "MCP & Agents", "server"),
     ("Workspace", "projects", "Projects", "folder"),
+    ("Workspace", "git", "Git", "git-branch"),
+    ("System", "storage", "Storage & Data", "database"),
     ("System", "advanced", "Advanced", "sliders"),
     ("System", "about", "About RepoPilot", "info"),
 ]
@@ -99,7 +101,7 @@ CATEGORY_META = {
 DEFAULT_CATEGORY = "general"
 
 
-class SettingsWindow(QDialog):
+class SettingsWindow(QWidget):
     providers_changed = Signal()
     settings_changed = Signal()
     appearance_changed = Signal()
@@ -110,10 +112,13 @@ class SettingsWindow(QDialog):
         super().__init__(parent)
         self.ctx = ctx
         self._current_key = DEFAULT_CATEGORY
+        self.setObjectName("SettingsPanel")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setWindowTitle("Settings")
-        self.setMinimumSize(1000, 680)
-        self.resize(1160, 780)
-        self.setModal(False)
+        self.setMinimumSize(720, 520)
+        self.resize(1120, 760)
+        self._escape = QShortcut(QKeySequence("Escape"), self)
+        self._escape.activated.connect(self.close)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -149,11 +154,6 @@ class SettingsWindow(QDialog):
         self.context_status = QLabel("MCP off")
         self.context_status.setObjectName("SettingsStatusChip")
         top_row.addWidget(self.context_status)
-        top_row.addSpacing(6)
-        close_button = icon_button("x", "Close settings", size=15, button_size=28)
-        close_button.setObjectName("SettingsClose")
-        close_button.clicked.connect(self.close)
-        top_row.addWidget(close_button)
         context_layout.addLayout(top_row)
 
         self.current_description = QLabel("")
@@ -174,6 +174,9 @@ class SettingsWindow(QDialog):
         self.appearance_page = AppearancePage(ctx)
         self.general_page = SettingsPage(ctx)
         self.projects_page = ProjectSettingsPage(ctx)
+        self.mcp_page = MCPPage(ctx)
+        self.git_page = GitSettingsPage(ctx)
+        self.storage_page = StoragePage(ctx)
         self.advanced_page = AdvancedPage(ctx)
         self.about_page = AboutPage(ctx)
 
@@ -182,9 +185,10 @@ class SettingsWindow(QDialog):
             ("general", self.general_page),
             ("appearance", self.appearance_page),
             ("providers", self.providers_page),
-
-
+            ("mcp", self.mcp_page),
             ("projects", self.projects_page),
+            ("git", self.git_page),
+            ("storage", self.storage_page),
             ("advanced", self.advanced_page),
             ("about", self.about_page),
         ):
@@ -398,9 +402,31 @@ class SettingsWindow(QDialog):
 
     def showEvent(self, event) -> None:  # noqa: ANN001 - Qt event
         super().showEvent(event)
+        self.apply_rounding()
         self._refresh_context(self._current_key)
         self._reload(self._current_key)
 
+    def resizeEvent(self, event) -> None:  # noqa: ANN001 - Qt event
+        super().resizeEvent(event)
+        self.apply_rounding()
+
+    def apply_rounding(self) -> None:
+        """Clip the panel to a soft rounded rectangle instead of sharp corners."""
+
+        rect = self.rect()
+        if rect.width() < 2 or rect.height() < 2:
+            return
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(rect), 22.0, 22.0)
+        self.setMask(QRegion(path.toFillPolygon().toPolygon()))
+
+    def closeEvent(self, event) -> None:  # noqa: ANN001 - Qt event
+        host = self.window()
+        hide = getattr(host, "_close_settings_panel", None)
+        if callable(hide):
+            hide()
+        super().closeEvent(event)
+
     def _providers_changed(self) -> None:
-        self.models_page.reload()
+        self.providers_page.reload()
         self.providers_changed.emit()

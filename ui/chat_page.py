@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from PySide6.QtCore import QTimer, Qt, Signal
+from PySide6.QtCore import QTimer, Qt, QPropertyAnimation, QRectF, Property, Signal
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
     QApplication,
@@ -216,27 +216,6 @@ class ChatPage(QWidget):
         )
         layout.addWidget(self._bottom_space, 1)
 
-        # A persistent gear sits in the real bottom-left corner of the chat,
-        # outside the centred composer, so Settings is always one click away.
-        self.settings_button = icon_button(
-            "settings", "Settings (Ctrl+,)", size=16, button_size=30
-        )
-        self.settings_button.setObjectName("CornerSettingsButton")
-        self.settings_button.setParent(self)
-        self.settings_button.clicked.connect(
-            lambda: self.settings_requested.emit("general")
-        )
-        self.settings_button.raise_()
-
-        self.mcp_button = icon_button(
-            "server", "MCP server, detected apps and tests", size=16, button_size=30
-        )
-        self.mcp_button.setObjectName("CornerMCPButton")
-        self.mcp_button.setParent(self)
-        self.mcp_button.clicked.connect(lambda: self.settings_requested.emit("mcp"))
-        self.mcp_button.raise_()
-        self._position_settings_button()
-
         self._set_conversation_view(False)
         self.refresh_models()
         self.refresh_projects()
@@ -266,11 +245,21 @@ class ChatPage(QWidget):
     def refresh_theme(self) -> None:
         """Re-colour the wordmark, status row and composer after a palette change."""
 
-        self.settings_button.setIcon(icon("settings", theme.MUTED, 16))
-        self.mcp_button.setIcon(icon("server", theme.MUTED, 16))
-        self.project_button.setIcon(icon("folder", theme.MUTED, 13))
-        self._branch_icon.setPixmap(icon("git-branch", theme.FAINT, 13).pixmap(13, 13))
-        self.tools_button.setIcon(icon("more-horizontal", theme.FAINT, 16))
+        # Update the project button (still present).
+        project_button = getattr(self, "project_button", None)
+        if project_button is not None:
+            project_button.setIcon(icon("folder", theme.MUTED, 13))
+        # Update the branch icon.
+        branch_icon = getattr(self, "_branch_icon", None)
+        if branch_icon is not None:
+            branch_icon.setPixmap(
+                icon("git-branch", theme.FAINT, 13).pixmap(13, 13)
+            )
+        # Update the tools button.
+        tools_button = getattr(self, "tools_button", None)
+        if tools_button is not None:
+            tools_button.setIcon(icon("more-horizontal", theme.FAINT, 16))
+        # Refresh child components.
         self._hero.refresh_theme()
         composer = getattr(self, "composer", None)
         if composer is not None:
@@ -398,19 +387,8 @@ class ChatPage(QWidget):
 
         margin = max(24, (self.width() - 880) // 2)
         self._composer_layout.setContentsMargins(margin, 8, margin, 8)
-        # Leave the bottom-left corner to the MCP and settings buttons on narrow windows.
-        self._status_outer.setContentsMargins(max(52, margin), 2, margin, 14)
-        self._position_settings_button()
+        self._status_outer.setContentsMargins(margin, 2, margin, 14)
         self._elide_path()
-
-    def _position_settings_button(self) -> None:
-        if not hasattr(self, "settings_button"):
-            return
-        self.settings_button.move(14, max(8, self.height() - 44))
-        self.settings_button.raise_()
-        if hasattr(self, "mcp_button"):
-            self.mcp_button.move(14, max(8, self.height() - 80))
-            self.mcp_button.raise_()
 
     def _set_conversation_view(self, filled: bool) -> None:
         """Center the wordmark and composer before a chat, then show the log."""

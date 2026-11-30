@@ -1035,6 +1035,57 @@ QPushButton#NewBuildButton {
 }
 QPushButton#NewBuildButton:hover { background-color: {HOVER}; border-color: {BORDER_STRONG}; color: {TEXT}; }
 QPushButton#NewProjectButton { border-radius: 9px; }
+
+/* ---- Rounded finish: softer corners everywhere, panel-style dialogs ---- */
+QPushButton { border-radius: 12px; }
+QPushButton[variant="ghost"], QPushButton[variant="chrome"], QPushButton[variant="nav"],
+QPushButton[variant="chip"], QPushButton[variant="intent"], QPushButton[variant="segment"],
+QPushButton[variant="process"], QPushButton[variant="suggestion"] { border-radius: 12px; }
+QPushButton[variant="icon"], QPushButton[variant="rail"] { border-radius: 12px; }
+QPushButton#NewChatButton, QPushButton#NewBuildButton, QPushButton#NewProjectButton {
+    border-radius: 14px;
+}
+QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox, QDoubleSpinBox, QComboBox {
+    border-radius: 12px;
+}
+QFrame#Surface, QFrame#Card, QFrame#SetupCard, QFrame#StatCard, QFrame#StatBox,
+QFrame#EmptyState, QFrame#BuildEmptyState { border-radius: 18px; }
+QFrame#ComposerShell { border-radius: 22px; }
+QFrame#MessageBubble { border-radius: 16px; }
+QFrame#WorkspaceCard, QFrame#ConnectionStrip, QFrame#ConnectorRow,
+QFrame#ProcessBlock, QFrame#BuildInfoCard, QFrame#BuildPhaseRow,
+QFrame#SegmentedControl, QFrame#Toast { border-radius: 14px; }
+QMenu { border-radius: 14px; }
+QMenu::item { border-radius: 9px; }
+QComboBox QAbstractItemView { border-radius: 12px; }
+QListWidget#SettingsNav::item, QListWidget#ProjectList::item,
+QListWidget#ConversationList::item, QTreeWidget::item { border-radius: 10px; }
+
+QWidget#SettingsPanel {
+    background-color: {BACKGROUND};
+    border: 1px solid {BORDER_STRONG};
+    border-radius: 22px;
+}
+QWidget#PanelBackdrop { background-color: transparent; }
+
+QFrame#SetupShell {
+    background-color: {SURFACE};
+    border: 1px solid {BORDER};
+    border-radius: 24px;
+}
+QFrame#SetupShell QFrame#SetupCard {
+    background-color: {SURFACE_RAISED};
+    border: 1px solid {BORDER};
+    border-radius: 18px;
+}
+QFrame#SetupShell QPushButton#SetupStart {
+    border-radius: 16px;
+    min-height: 42px;
+}
+QFrame#SetupShell QLabel#SetupWordmark {
+    font-size: 26pt;
+    letter-spacing: 0.5px;
+}
 """
 
 

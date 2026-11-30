@@ -200,9 +200,9 @@ DEFAULT_PROVIDERS: list[dict[str, object]] = [
         "name": "Ollama (local)",
         "kind": "ollama",
         "base_url": "http://localhost:11434",
-        "enabled": 0,
+        "enabled": 1,
         "config": {
-            "default_model": "llama3.2",
+            "default_model": "",
             "key_optional": True,
             "models_path": "/api/tags",
             "docs": "https://ollama.com",
